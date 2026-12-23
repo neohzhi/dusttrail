@@ -1,0 +1,29 @@
+﻿# Godot
+.godot/
+.import/
+export_presets.cfg
+*.translation
+/builds/
+/export/
+
+# Godot engine binaries (download separately; exceeds GitHub's 100 MB limit)
+Godot*.exe
+Godot*.zip
+
+# Python / Blender art pipeline
+__pycache__/
+*.pyc
+.venv/
+*.blend1
+
+# OS / editor
+Thumbs.db
+.DS_Store
+desktop.ini
+.vscode/
+.idea/
+
+# Local data
+screenshots/
+*.log
+.env
