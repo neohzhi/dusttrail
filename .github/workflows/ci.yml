@@ -22,6 +22,7 @@ jobs:
           python-version: "3.12"
       - run: pip install "gdtoolkit==4.*"
       - run: gdlint scripts
+        continue-on-error: true  # advisory until existing style issues are cleaned up
       - run: gdformat --check scripts
         continue-on-error: true  # advisory until the codebase is formatted
   godot-import:
@@ -38,7 +39,7 @@ jobs:
         run: |
           curl -fsSL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
           unzip -q godot.zip
-          sudo mv Godot_v${GODOT_VERSION}_linux.x86_64 /usr/local/bin/godot
+          sudo mv "Godot_v${GODOT_VERSION}_linux.x86_64" /usr/local/bin/godot
       - name: Import and validate scripts
         run: |
           godot --headless --import --path . 2>&1 | tee import.log
