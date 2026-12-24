@@ -1,0 +1,22 @@
+name: Bug report
+description: Something is broken
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes: {label: What happened, description: Include steps to reproduce}
+    validations: {required: true}
+  - type: input
+    id: ver
+    attributes: {label: Game version / commit}
+  - type: dropdown
+    id: renderer
+    attributes:
+      label: Launch mode
+      options: [Play.bat (Forward+), Play_Compatible.bat, Godot editor]
+  - type: input
+    id: gpu
+    attributes: {label: OS and GPU}
+  - type: textarea
+    id: logs
+    attributes: {label: Logs, description: Do not paste personal info, render: text}

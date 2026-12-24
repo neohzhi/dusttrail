@@ -1,0 +1,8 @@
+name: Feature request
+description: Suggest a feature, truck, track or tweak
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes: {label: Idea and motivation}
+    validations: {required: true}
