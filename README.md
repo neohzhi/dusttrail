@@ -4,7 +4,7 @@ A 3D off-road truck racing and exploration game built with **Godot 4.3**. Pick a
 
 ## Features
 
-- Four trucks (Scout, Ranger, Hauler, Crawler) with detailed interiors and a 3D garage/showroom
+- Trucks with detailed interiors and a 3D garage/showroom
 - Multiple tracks and biomes with dynamic weather, water, foliage and snow
 - Grappling hook, boost, stunts and a recovery system
 - LAN multiplayer with automatic server discovery
