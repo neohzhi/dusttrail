@@ -6,22 +6,24 @@ const TruckDefs := preload("res://scripts/truck_defs.gd")
 const UiTheme := preload("res://scripts/ui_theme.gd")
 const Showroom := preload("res://scripts/showroom.gd")
 const Maps := preload("res://scripts/maps.gd")
+const Modes := preload("res://scripts/modes.gd")
+const PlaySelect := preload("res://scripts/play_select.gd")
 const SettingsUI := preload("res://scripts/settings_ui.gd")
 
 var _menu: Control
 var _garage: Control
 var _name_edit: LineEdit
 var _ip_edit: LineEdit
-var _seed_edit: LineEdit
-var _btn_free: Button
-var _btn_race: Button
-var _btn_crown: Button
+var _select: CanvasLayer
+var _cfg := {"mode": "race", "map": 0, "laps": 2, "tod": -1, "seed": 1337}
+var _ev_pic: TextureRect
+var _ev_mode: Label
+var _ev_map: Label
+var _ev_info: Label
 var _career_lbl: Label
 var _career_bar: ProgressBar
 var _career_list: Label
 var _quick_start := false
-var _laps_box: Control
-var _laps_spin: SpinBox
 var _menu_preview: Control
 var _truck_name: Label
 var _truck_paint: Label
@@ -31,10 +33,6 @@ var _solo_btn: Button
 var _host_btn: Button
 var _status: Label
 var _world: Node3D = null
-var _mode := "free"
-var _map_idx := 0
-var _map_btns: Array = []
-var _map_desc: Label
 var _args_map := 0
 var _args_seed := 1337
 var _settings_page: Control
@@ -157,8 +155,10 @@ func _shot_plan(spec: String) -> void:
 			_garage._do_upgrade(parts[1])
 			await get_tree().create_timer(0.45).timeout
 		await get_tree().create_timer(0.8).timeout
-	elif spec == "race":
-		_btn_race.button_pressed = true
+	elif spec.begins_with("select"):
+		var parts2 := spec.split(":")
+		_cfg["map"] = int(parts2[1]) if parts2.size() > 1 else 0
+		_open_select()
 		await get_tree().create_timer(0.6).timeout
 	elif spec == "gamegarage":
 		await get_tree().create_timer(4.0).timeout
@@ -188,6 +188,33 @@ func _shot_plan(spec: String) -> void:
 		else:
 			_world.debug_view_ramp(int(spec.trim_prefix("ramp")) if spec.length() > 4 else 0)
 		await get_tree().create_timer(2.5).timeout
+	elif spec.begins_with("vista"):
+		# vista[:0,2]  captures the framed view of those photo spots (all of them without a list)
+		Settings.data["adaptive"] = false      # capture at full quality on any machine
+		Settings.gov_level = 0
+		for i in 12:
+			await get_tree().process_frame
+		var want: Array = []
+		if spec.contains(":"):
+			for x in spec.get_slice(":", 1).split(","):
+				want.append(int(x))
+		_world.photo.open(_world._local_car)
+		_world.photo._ui.visible = false
+		for n in _world.vistas.spots.size():
+			if not want.is_empty() and not want.has(n):
+				continue
+			var sp: Dictionary = _world.vistas.spots[n]
+			_world.photo.set_process(false)          # hold the framed shot wherever the truck is parked
+			_world.photo._cam.global_position = sp["eye"]
+			_world.photo._cam.look_at(sp["look"])
+			_world.photo._cam.fov = 58.0
+			for i in 5:
+				await get_tree().process_frame
+			await RenderingServer.frame_post_draw
+			get_viewport().get_texture().get_image().save_png("/tmp/shot_vista_%d.png" % n)
+			print("VISTA %d %s" % [n, sp["name"]])
+		get_tree().quit()
+		return
 	elif spec == "results" or spec == "style":
 		await get_tree().create_timer(3.0).timeout
 		if spec == "style":
@@ -392,7 +419,10 @@ func _build_menu() -> void:
 	var left := _panel(300)
 	mid.add_child(left)
 	var nav := _vscroll(left)
-	_quick_btn = _nav_button("QUICK RACE", true)
+	var play := _nav_button("PLAY", true)
+	play.pressed.connect(_open_select)
+	nav.add_child(play)
+	_quick_btn = _nav_button("QUICK RACE")
 	_quick_btn.pressed.connect(_on_quick)
 	nav.add_child(_quick_btn)
 	var gbtn := _nav_button("GARAGE")
@@ -428,80 +458,24 @@ func _build_menu() -> void:
 	play_p.name = "EVENT"
 	tabs.add_child(play_p)
 	var host := _vscroll(play_p)
-	host.add_child(UiTheme.heading("GAME MODE"))
-	var seg := HBoxContainer.new()
-	host.add_child(seg)
-	var grp := ButtonGroup.new()
-	var modes := [["free", "FREE ROAM", "Open world: hunt beacons, claim falling airdrops, clear drift zones, set speed-trap records, jump ramps"], ["race", "RACE", "Checkpoint laps on a graded road. Alone? AI racers join you."], ["crown", "CROWN", "Crown Chase: hold the crown to score, ram the holder to steal it. Needs 2+ players."]]
-	for md in modes:
-		var mb := Button.new()
-		mb.text = md[1]
-		mb.tooltip_text = md[2]
-		mb.toggle_mode = true
-		mb.theme_type_variation = "CompactButton"
-		mb.button_group = grp
-		mb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		mb.custom_minimum_size = Vector2(0, 40)
-		var key: String = md[0]
-		mb.toggled.connect(func(on): if on: _set_mode(key))
-		seg.add_child(mb)
-		if key == "free":
-			_btn_free = mb
-		elif key == "race":
-			_btn_race = mb
-		else:
-			_btn_crown = mb
-	host.add_child(UiTheme.heading("WORLD"))
-	var map_grid := GridContainer.new()
-	map_grid.columns = 2
-	map_grid.add_theme_constant_override("h_separation", 8)
-	map_grid.add_theme_constant_override("v_separation", 8)
-	host.add_child(map_grid)
-	var map_grp := ButtonGroup.new()
-	for mi in Maps.MAPS.size():
-		var mb2 := Button.new()
-		mb2.text = str(Maps.MAPS[mi]["name"])
-		mb2.toggle_mode = true
-		mb2.button_group = map_grp
-		mb2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		mb2.custom_minimum_size = Vector2(0, 46)
-		mb2.toggled.connect(func(on): if on: _set_map(mi))
-		map_grid.add_child(mb2)
-		_map_btns.append(mb2)
-	_map_desc = UiTheme.muted("", 16)
-	_map_desc.custom_minimum_size = Vector2(0, 40)
-	host.add_child(_map_desc)
-	var opts := HBoxContainer.new()
-	host.add_child(opts)
-	var sl := Label.new()
-	sl.text = "SEED"
-	sl.add_theme_color_override("font_color", UiTheme.ICE)
-	opts.add_child(sl)
-	_seed_edit = LineEdit.new()
-	_seed_edit.text = "1337"
-	_seed_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_seed_edit.tooltip_text = "Same seed = same world"
-	opts.add_child(_seed_edit)
-	var daily := Button.new()
-	daily.text = "DAILY"
-	daily.theme_type_variation = "CompactButton"
-	daily.tooltip_text = "Today's shared seed: everyone who picks DAILY gets the same world and can compare times"
-	daily.pressed.connect(func():
-		var dt := Time.get_date_dict_from_system()
-		_seed_edit.text = str(dt["year"] * 10000 + dt["month"] * 100 + dt["day"]))
-	opts.add_child(daily)
-	_laps_box = HBoxContainer.new()
-	host.add_child(_laps_box)
-	var ll := Label.new()
-	ll.text = "LAPS"
-	ll.add_theme_color_override("font_color", UiTheme.ICE)
-	_laps_box.add_child(ll)
-	_laps_spin = SpinBox.new()
-	_laps_spin.min_value = 1
-	_laps_spin.max_value = 9
-	_laps_spin.value = 2
-	_laps_spin.custom_minimum_size = Vector2(120, 0)
-	_laps_box.add_child(_laps_spin)
+	_ev_pic = TextureRect.new()
+	_ev_pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_ev_pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_ev_pic.custom_minimum_size = Vector2(0, 190)
+	_ev_pic.clip_contents = true
+	host.add_child(_ev_pic)
+	_ev_mode = Label.new()
+	_ev_mode.add_theme_font_override("font", UiTheme.display_font())
+	_ev_mode.add_theme_font_size_override("font_size", 30)
+	host.add_child(_ev_mode)
+	_ev_map = UiTheme.heading("")
+	host.add_child(_ev_map)
+	_ev_info = UiTheme.muted("", 15)
+	_ev_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	host.add_child(_ev_info)
+	var change := _nav_button("CHANGE MODE / MAP")
+	change.pressed.connect(_open_select)
+	host.add_child(change)
 
 	var join_p := MarginContainer.new()
 	join_p.name = "JOIN"
@@ -582,10 +556,11 @@ func _build_menu() -> void:
 	ips.add_theme_font_size_override("font_size", 16)
 	foot.add_child(ips)
 
-	_btn_free.set_pressed_no_signal(true)
-	(_map_btns[0] as Button).set_pressed_no_signal(true)
-	_set_mode("free")
-	_set_map(0)
+	_select = PlaySelect.new()
+	add_child(_select)
+	_select.confirmed.connect(_on_event_chosen)
+	_load_cfg()
+	_apply_cfg()
 
 
 func _build_settings_page() -> void:
@@ -638,25 +613,49 @@ func _build_garage() -> void:
 	layer.add_child(_garage)
 
 
-func _set_map(i: int) -> void:
-	_map_idx = i
-	_map_desc.text = str(Maps.MAPS[i]["desc"])
+func _load_cfg() -> void:
+	var cf := ConfigFile.new()
+	if cf.load("user://event.cfg") == OK:
+		for k in _cfg.keys():
+			_cfg[k] = cf.get_value("event", k, _cfg[k])
+	_cfg["map"] = clampi(int(_cfg["map"]), 0, Maps.MAPS.size() - 1)
 
 
-func _set_mode(m: String) -> void:
-	_mode = m
-	_laps_box.visible = (m == "race")
-	# the AI race only exists in race mode; the other modes start as a (LAN-joinable) host game
-	_solo_btn.visible = (m == "race")
-	_host_btn.text = {"race": "HOST LAN", "free": "START FREE ROAM", "crown": "HOST CROWN"}[m]
-	_quick_btn.text = {"race": "QUICK RACE", "free": "FREE ROAM", "crown": "CROWN CHASE"}[m]
+func _apply_cfg() -> void:
+	var m := Modes.get_mode(str(_cfg["mode"]))
+	var map: Dictionary = Maps.get_map(int(_cfg["map"]))
+	_ev_pic.texture = PlaySelect.thumb(int(_cfg["map"]))
+	_ev_mode.text = str(m["name"]).to_upper()
+	_ev_mode.add_theme_color_override("font_color", m["color"])
+	_ev_map.text = str(map["name"]).to_upper()
+	var laps := "%d laps   •   " % int(_cfg["laps"]) if m["laps"] else ""
+	_ev_info.text = "%s%s\n%s" % [laps, PlaySelect.TODS[clampi(int(_cfg["tod"]) + 1, 0, 4)], m["goal"]]
+	_solo_btn.visible = m["id"] != "crown"
+	_solo_btn.text = "PLAY"
+	_host_btn.text = "HOST LAN"
+
+
+func _open_select() -> void:
+	_select.open(_cfg, false)
+
+
+func _on_event_chosen(action: String, cfg: Dictionary) -> void:
+	_cfg.merge(cfg, true)
+	_apply_cfg()
+	var cf := ConfigFile.new()
+	for k in _cfg.keys():
+		cf.set_value("event", k, _cfg[k])
+	cf.save("user://event.cfg")
+	if action == "host":
+		_on_host()
+	else:
+		_on_solo()
 
 
 func _on_quick() -> void:
-	if _mode == "race":
-		_on_solo()
-	else:
-		_on_host()
+	_cfg["mode"] = "race"
+	_apply_cfg()
+	_on_solo()
 
 
 ## Profile chip in the top bar: level, cash, XP progress.
@@ -693,12 +692,20 @@ func _refresh_career() -> void:
 	_career_list.text = "\n".join(lines)
 
 
+## Start the chosen event on this PC (AI rivals join the modes that need them).
 func _on_solo() -> void:
-	var seed_v := int(_seed_edit.text) if _seed_edit.text.is_valid_int() else 1337
-	var laps := int(_laps_spin.value)
-	_quick_start = true
-	var err := Net.host_game(_pname(), seed_v, "race", laps, _map_idx)
-	Net.ai_race = err == OK
+	_start(str(_cfg["mode"]) != "crown" and bool(Modes.get_mode(str(_cfg["mode"]))["bots"]))
+
+
+func _on_host() -> void:
+	_start(false)
+
+
+func _start(ai: bool) -> void:
+	_quick_start = ai
+	Net.tod_sel = int(_cfg["tod"])
+	var err := Net.host_game(_pname(), int(_cfg["seed"]), str(_cfg["mode"]), int(_cfg["laps"]), int(_cfg["map"]))
+	Net.ai_race = ai and err == OK
 	if err != OK:
 		_quick_start = false
 		_set_status("Could not host (error %d). Is the game already running on this PC?" % err)
@@ -731,14 +738,6 @@ func _pname() -> String:
 
 func _set_status(msg: String) -> void:
 	_status.text = msg
-
-
-func _on_host() -> void:
-	var seed_v := int(_seed_edit.text) if _seed_edit.text.is_valid_int() else 1337
-	var laps := int(_laps_spin.value) if _mode == "race" else 3
-	var err := Net.host_game(_pname(), seed_v, _mode, laps, _map_idx)
-	if err != OK:
-		_set_status("Could not host (error %d). Is the game already running on this PC?" % err)
 
 
 func _on_join_selected() -> void:

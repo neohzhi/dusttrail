@@ -19,6 +19,8 @@ const BEACON_COUNT := 8
 const CP_COUNT := 8
 
 const TruckDefs := preload("res://scripts/truck_defs.gd")
+const MapsDef := preload("res://scripts/maps.gd")
+const Modes := preload("res://scripts/modes.gd")
 const TruckLook := preload("res://scripts/truck_look.gd")
 
 var players: Dictionary = {}        # peer id -> name
@@ -36,6 +38,7 @@ var my_truck: int = 1
 var my_color: int = 0
 var world_seed: int = 1337
 var map_idx: int = 0
+var tod_sel: int = -1      # time of day picked in the menu: -1 = from the seed, 0 day, 1 golden hour, 2 dawn, 3 night
 var is_host: bool = false
 var in_game: bool = false
 
@@ -82,7 +85,7 @@ func _ready() -> void:
 func host_game(p_name: String, p_seed: int, mode: String = "free", laps: int = 3, map: int = 0) -> Error:
 	my_name = clean_name(p_name)
 	world_seed = p_seed
-	map_idx = clampi(map, 0, 3)
+	map_idx = clampi(map, 0, MapsDef.MAPS.size() - 1)
 	var peer := ENetMultiplayerPeer.new()
 	var err := peer.create_server(GAME_PORT, MAX_PLAYERS - 1)
 	if err != OK:
@@ -136,7 +139,7 @@ func _on_peer_connected(id: int) -> void:
 	if is_host:
 		if not bot_ids.is_empty():
 			host_clear_bots()
-		_rpc_start.rpc_id(id, world_seed, map_idx)
+		_rpc_start.rpc_id(id, world_seed, map_idx, tod_sel)
 
 
 func _on_peer_disconnected(id: int) -> void:
@@ -166,9 +169,10 @@ func _on_server_lost() -> void:
 
 
 @rpc("authority", "reliable")
-func _rpc_start(seed_value: int, map: int) -> void:
+func _rpc_start(seed_value: int, map: int, tod: int = -1) -> void:
 	world_seed = seed_value
-	map_idx = clampi(map, 0, 3)
+	tod_sel = clampi(tod, -1, 3)
+	map_idx = clampi(map, 0, MapsDef.MAPS.size() - 1)
 	players = {}
 	in_game = true
 	game_started.emit(seed_value)
@@ -331,6 +335,8 @@ func host_set_mode(mode: String) -> void:
 	race["state"] = "idle"
 	race["progress"] = {}
 	race["finish"] = {}
+	race["score"] = {}
+	race["out"] = {}
 	_broadcast_state()
 
 
@@ -339,16 +345,16 @@ func host_change_world(mode: String, map: int, seed_v: int, laps: int, ai: bool 
 	if not is_host:
 		return
 	world_seed = seed_v
-	map_idx = clampi(map, 0, 3)
+	map_idx = clampi(map, 0, MapsDef.MAPS.size() - 1)
 	beacons = {}
 	scores = {}
 	winches = {}
 	race = {"mode": mode, "state": "idle", "laps": clampi(laps, 1, 9), "progress": {}, "finish": {}, "wins": race.get("wins", {})}
-	ai_race = ai and mode == "race" and real_player_count() == 1
+	ai_race = ai and bool(Modes.get_mode(mode)["bots"]) and real_player_count() == 1
 	if not ai_race:
 		host_clear_bots(false)
 	if multiplayer.multiplayer_peer != null:
-		_rpc_start.rpc(world_seed, map_idx)
+		_rpc_start.rpc(world_seed, map_idx, tod_sel)
 	game_started.emit(world_seed)
 	_broadcast_state()
 
@@ -462,17 +468,24 @@ func _crown_tick(delta: float) -> void:
 
 
 func host_start_race() -> void:
-	if not is_host or race["mode"] != "race":
+	if not is_host or not Modes.has_round(str(race["mode"])):
 		return
 	if race["state"] == "countdown" or race["state"] == "racing":
 		return
+	if str(race["mode"]) == "elim" and real_player_count() == 1:
+		ai_race = true          # elimination needs rivals
 	if ai_race and bot_ids.is_empty() and real_player_count() == 1:
 		host_add_bots(maxi(int(Settings.v("bots")), 3))
 	var prog := {}
 	for id in players.keys():
 		prog[id] = 0
 	race["progress"] = prog
+	if str(race["mode"]) == "elim":
+		race["laps"] = maxi(1, players.size() - 1)
 	race["finish"] = {}
+	race["score"] = {}
+	race["out"] = {}
+	race["winner"] = 0
 	race["state"] = "countdown"
 	_race_timer = 4.0
 	_race_clock = 0.0
@@ -494,14 +507,18 @@ func _rpc_cp(p: int) -> void:
 
 
 func _host_cp(id: int, p: int) -> void:
-	if race["state"] != "racing":
+	if race["state"] != "racing" or race.get("out", {}).has(id):
 		return
 	var prog: Dictionary = race["progress"]
 	var fin: Dictionary = race["finish"]
 	if int(prog.get(id, 0)) != p or fin.has(id):
 		return
 	prog[id] = p + 1
-	if p + 1 >= CP_COUNT * int(race["laps"]):
+	var mode := str(race["mode"])
+	if mode == "elim":
+		if (p + 1) % CP_COUNT == 0:
+			_eliminate((p + 1) / CP_COUNT)
+	elif mode != "rush" and p + 1 >= CP_COUNT * int(race["laps"]):
 		fin[id] = _race_clock
 		if _first_finish < 0.0:
 			_first_finish = _race_clock
@@ -518,27 +535,97 @@ func _race_tick(delta: float) -> void:
 				_broadcast_state()
 		"racing":
 			_race_clock += delta
+			var mode := str(race["mode"])
 			var fin: Dictionary = race["finish"]
-			var everyone := fin.size() >= players.size() and players.size() > 0
-			var late := _first_finish >= 0.0 and _race_clock - _first_finish > 45.0
-			if everyone or late:
-				race["state"] = "done"
-				_done_timer = 15.0
-				var best := -1
-				var best_t := INF
-				for id in fin.keys():
-					if float(fin[id]) < best_t:
-						best_t = float(fin[id])
-						best = int(id)
-				if best >= 0:
-					race["wins"][best] = int(race["wins"].get(best, 0)) + 1
-				_broadcast_state()
+			var out: Dictionary = race.get("out", {})
+			var everyone := fin.size() + out.size() >= players.size() and players.size() > 0
+			var over := everyone
+			var secs := float(Modes.get_mode(mode)["secs"])
+			if secs > 0.0:
+				over = _race_clock >= secs or everyone
+			elif mode != "rush" and _first_finish >= 0.0 and _race_clock - _first_finish > 45.0:
+				over = true
+			if over:
+				_end_round()
 		"done":
 			_done_timer -= delta
 			if _done_timer <= 0.0:
 				race["state"] = "idle"
 				host_clear_bots(false)
 				_broadcast_state()
+
+
+## Winner of the round: fastest finish for races, the survivor for elimination, the highest score otherwise.
+func _end_round() -> void:
+	var mode := str(race["mode"])
+	race["state"] = "done"
+	_done_timer = 15.0
+	var best := 0
+	if mode == "race" or mode == "trial" or mode == "elim":
+		var best_t := INF
+		for id in (race["finish"] as Dictionary).keys():
+			if float(race["finish"][id]) < best_t:
+				best_t = float(race["finish"][id])
+				best = int(id)
+	else:
+		var top := 0.0
+		for id in (race["score"] as Dictionary).keys():
+			if float(race["score"][id]) > top:
+				top = float(race["score"][id])
+				best = int(id)
+	race["winner"] = best
+	if best != 0 and players.size() > 1:
+		race["wins"][best] = int(race["wins"].get(best, 0)) + 1
+	_broadcast_state()
+
+
+## Elimination: once per lap completed by the leader, the driver furthest behind is out.
+func _eliminate(lap: int) -> void:
+	var out: Dictionary = race["out"]
+	if lap <= out.size():
+		return
+	var prog: Dictionary = race["progress"]
+	var last := 0
+	var worst := 1 << 30
+	for id in players.keys():
+		if not out.has(id) and int(prog.get(id, 0)) < worst:
+			worst = int(prog.get(id, 0))
+			last = int(id)
+	if last == 0:
+		return
+	out[last] = _race_clock
+	if players.size() - out.size() == 1:
+		for id in players.keys():
+			if not out.has(id):
+				race["finish"][id] = _race_clock
+		_end_round()
+
+
+## Score rounds: every PC reports its own total (coins, style points, photos); `done` retires a driver early.
+func report_score(value: int, done: bool = false) -> void:
+	if is_host:
+		_host_score(my_id(), value, done)
+	elif multiplayer.multiplayer_peer != null:
+		_rpc_score.rpc_id(1, value, done)
+
+
+@rpc("any_peer", "reliable")
+func _rpc_score(value: int, done: bool) -> void:
+	if is_host:
+		_host_score(multiplayer.get_remote_sender_id(), value, done)
+
+
+func _host_score(id: int, value: int, done: bool) -> void:
+	if race["state"] != "racing" or not players.has(id) or (race["finish"] as Dictionary).has(id):
+		return
+	race["score"][id] = clampi(value, 0, 9999999)
+	if done:
+		race["finish"][id] = _race_clock
+	_broadcast_state()
+
+
+func round_clock() -> float:
+	return _race_clock
 
 
 # ---------------------------------------------------------------- winch
@@ -692,6 +779,7 @@ func setup_inputs(force: bool = false) -> void:
 		"toggle_help": [_key(KEY_F1)],
 		"fullscreen": [_key(KEY_F11)],
 		"screenshot": [_key(KEY_F12)],
+		"photo": [_key(KEY_P), _joy_btn(JOY_BUTTON_DPAD_UP)],
 	}
 	for a in defs.keys():
 		if not InputMap.has_action(a):

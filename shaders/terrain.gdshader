@@ -1,10 +1,18 @@
 shader_type spatial;
-// Terrain: macro colour variation, slope strata, packed-dirt road with wheel ruts (vertex alpha = road weight),
-// wet mud, sparkling snow, glossy ice, sand ripples and a micro-normal that fades with distance.
+// Terrain: procedural colour variation, generated normal + roughness maps (triplanar on cliffs), baked AO (CUSTOM0),
+// road ruts, wet shores, water caustics, glowing lava cracks, snow sparkle and a fresnel rim on grazing slopes.
+uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D mask_tex : filter_linear_mipmap, repeat_enable;
 uniform vec4 snow_tint : source_color = vec4(0.93, 0.96, 1.0, 1.0);
+uniform vec4 rim_col : source_color = vec4(0.6, 0.7, 0.9, 1.0);
+uniform vec3 strata_col : source_color = vec3(0.36, 0.33, 0.31);
+uniform float water_level = -999.0;
+uniform float caustics = 0.0;
+uniform float lava = 0.0;
 varying vec3 wpos;
 varying vec3 wnrm;
 varying vec4 wts; // ice, snow, mud, sand
+varying float ao;
 
 float hash21(vec2 p) {
 	uvec2 q = uvec2(ivec2(floor(p)));
@@ -15,6 +23,7 @@ float hash21(vec2 p) {
 	q ^= q >> 16u;
 	return float((q.x ^ q.y) & 0xFFFFu) / 65535.0;
 }
+vec2 hash22(vec2 p) { return vec2(hash21(p), hash21(p + 37.0)); }
 const mat2 ROT = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8));
 float vnoise(vec2 p) {
 	vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -22,77 +31,127 @@ float vnoise(vec2 p) {
 	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 float fbm(vec2 p) { p = ROT * p; float v = 0.0; float a = 0.5; for (int i = 0; i < 3; i++) { v += a * vnoise(p); p = ROT * p * 2.03 + vec2(17.1, 9.2); a *= 0.5; } return v * 1.143; }
-float fbm2(vec2 p) { p = ROT * p; return (0.5 * vnoise(p) + 0.25 * vnoise(ROT * p * 2.03 + vec2(17.1, 9.2))) * 1.333; }
+// animated cellular web: bright thin lines where cells meet (light focused by waves)
+float web(vec2 p, float t) {
+	vec2 i = floor(p); vec2 f = fract(p);
+	float d1 = 8.0; float d2 = 8.0;
+	for (int y = -1; y <= 1; y++) {
+		for (int x = -1; x <= 1; x++) {
+			vec2 g = vec2(float(x), float(y));
+			vec2 o = 0.5 + 0.42 * sin(t + 6.2831 * hash22(i + g));
+			float d = length(g + o - f);
+			if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) { d2 = d; }
+		}
+	}
+	return pow(1.0 - clamp(d2 - d1, 0.0, 1.0), 6.0);
+}
 
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	wnrm = (MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz;
 	wts = vec4(UV, UV2);
+	ao = CUSTOM0.r;
 }
 
 void fragment() {
 	vec2 p = wpos.xz;
 	float dist = length(VERTEX);
-	float near_f = 1.0 - smoothstep(25.0, 120.0, dist);
-	float mid_f = 1.0 - smoothstep(70.0, 300.0, dist);
-	float macro = fbm(p * 0.018);                // big patches of colour
-	float n1 = fbm(p * 0.14);
-	float n2 = 0.5;
-	if (mid_f > 0.01) { n2 = mix(0.5, fbm(p * 0.8), mid_f); }
-	float n3 = 0.5;
-	float n4 = 0.5;
-	if (near_f > 0.01) { n3 = mix(0.5, vnoise(ROT * p * 4.5), near_f); n4 = mix(0.5, vnoise(ROT * ROT * p * 19.0), near_f); }
-	vec3 base = COLOR.rgb;
-	float road = smoothstep(0.08, 0.7, COLOR.a);
-	vec3 col = base * (0.62 + 0.70 * macro) * (0.80 + 0.40 * n1) * (0.92 + 0.16 * n2);
-	float ice = wts.x; float snow = wts.y; float mud = wts.z; float sand = wts.w;
-	float rough = 0.96; float spec = 0.12;
+	float near_f = 1.0 - smoothstep(30.0, 140.0, dist);
+	float mid_f = 1.0 - smoothstep(80.0, 340.0, dist);
 	vec3 N = normalize(wnrm);
 	float slope = 1.0 - N.y;
-	// rock strata on steep faces: banded, with darker cracks
-	float rockm = smoothstep(0.20, 0.40, slope + (n2 - 0.5) * 0.12 * mid_f) * (1.0 - sand * 0.9);
-	float band = 0.5 + 0.5 * sin(wpos.y * 2.3 + n1 * 6.0 + vnoise(p * 0.3) * 3.0);
-	vec3 rock = mix(vec3(0.36, 0.33, 0.31), base * 0.9, 0.35) * (0.62 + 0.55 * n2) * mix(1.0, 0.78 + 0.34 * band, mid_f);
-	rock *= 1.0 - 0.28 * smoothstep(0.62, 0.9, vnoise(p * 2.2 + wpos.y * 0.7)) * near_f;
+	float ice = wts.x; float snow = wts.y; float mud = wts.z; float sand = wts.w;
+
+	float macro = fbm(p * 0.018);
+	float n1 = fbm(p * 0.14);
+	vec4 m1 = texture(mask_tex, p * 0.11);
+	vec4 m2 = texture(mask_tex, ROT * p * 0.031);
+	vec3 base = COLOR.rgb;
+	float road = smoothstep(0.08, 0.7, COLOR.a);
+	vec3 col = base * (0.66 + 0.66 * macro) * (0.82 + 0.36 * n1) * (0.80 + 0.40 * m1.r * m2.r * 2.0);
+	// secondary hue drift so large fields are never one flat colour
+	col = mix(col, col.gbr * 0.55 + col * 0.55, smoothstep(0.52, 0.78, m2.b) * 0.22 * (1.0 - snow) * (1.0 - ice));
+	// pebbles and clumps
+	float peb = smoothstep(0.30, 0.75, m1.g) * mid_f;
+	col *= 1.0 - 0.24 * (1.0 - peb) * near_f * (1.0 - snow);
+	float rough = 0.86 + 0.24 * (m1.b - 0.5); float spec = 0.16;
+
+	// triplanar weights for steep faces
+	vec3 tw = pow(abs(N), vec3(4.0)); tw /= (tw.x + tw.y + tw.z);
+	float rockm = smoothstep(0.20, 0.40, slope + (m1.r - 0.5) * 0.2) * (1.0 - sand * 0.9);
+	float band = 0.5 + 0.5 * sin(wpos.y * 1.7 + n1 * 6.0 + vnoise(p * 0.3) * 3.0);
+	vec4 mx = texture(mask_tex, wpos.zy * 0.07); vec4 mz = texture(mask_tex, wpos.xy * 0.07);
+	vec4 mc = mx * tw.x + mz * tw.z + m1 * tw.y;
+	vec3 rock = mix(strata_col, base * 0.9, 0.35) * (0.60 + 0.75 * mc.r) * mix(1.0, 0.72 + 0.46 * band, mid_f);
+	rock *= 1.0 - 0.45 * smoothstep(0.35, 0.02, mc.a) * mid_f;          // cracks
 	col = mix(col, rock, rockm * (1.0 - snow * 0.7) * (1.0 - ice));
-	col *= 0.90 + 0.20 * n4;
+
 	// sand ripples
-	float rip = mix(0.0, sin((wpos.x * 0.8 + wpos.z * 0.45) * 2.6 + n1 * 12.0), near_f);
-	col = mix(col, col * (0.86 + 0.18 * rip), sand);
+	float rip_ph = (wpos.x * 0.8 + wpos.z * 0.45) * 2.6 + n1 * 12.0;
+	col = mix(col, col * (0.90 + 0.20 * sin(rip_ph) * near_f), sand);
 	// wet mud
-	col = mix(col, col * vec3(0.62, 0.55, 0.50) * (0.85 + 0.3 * n3), mud);
-	rough = mix(rough, 0.28, mud); spec = mix(spec, 0.6, mud);
-	// snow + sparkle
-	col = mix(col, snow_tint.rgb * (0.86 + 0.14 * n2), snow * 0.62);
+	col = mix(col, col * vec3(0.62, 0.55, 0.50), mud);
+	rough = mix(rough, 0.22 + 0.25 * m1.b, mud); spec = mix(spec, 0.6, mud);
+	// snow
+	col = mix(col, snow_tint.rgb * (0.82 + 0.22 * m2.r), snow * 0.62);
+	rough = mix(rough, 0.62, snow);
 	float sparkle = 0.0;
-	if (snow > 0.05 && near_f > 0.01) { sparkle = step(0.9935, vnoise(p * 40.0)) * snow * near_f; }
+	if (snow > 0.05 && near_f > 0.01) { sparkle = step(0.9935, vnoise(p * 40.0 + VIEW.xy * 14.0)) * snow * near_f; }
 	// ice
-	col = mix(col, col * vec3(0.78, 0.92, 1.08) + vec3(0.03, 0.07, 0.11), ice);
-	rough = mix(rough, 0.05, ice); spec = mix(spec, 1.0, ice);
-	// race road: packed, slightly lighter centre, darker tyre-worn bands, loose gravel at the shoulder
-	float rut = 0.0;
+	col = mix(col, col * vec3(0.66, 0.86, 1.08) + vec3(0.02, 0.07, 0.12), ice);
+	col = mix(col, vec3(0.80, 0.92, 1.0), ice * smoothstep(0.12, 0.0, m2.a) * 0.7);
+	rough = mix(rough, 0.04, ice); spec = mix(spec, 1.0, ice);
+	// race road
 	if (road > 0.01) {
-		float lane = vnoise(p * vec2(0.22, 0.22));
 		float worn = smoothstep(0.35, 0.65, fbm(p * 0.35));
-		vec3 packed = mix(base * 0.78, base * 1.12, worn) * (0.85 + 0.3 * n4);
-		packed = mix(packed, packed * vec3(0.78, 0.74, 0.70), 0.35 * (1.0 - smoothstep(0.55, 1.0, road)));
+		vec3 packed = mix(base * 0.76, base * 1.14, worn) * (0.80 + 0.40 * m1.r);
+		packed += base * smoothstep(0.55, 0.85, m1.g) * 0.28 * near_f;       // loose stones
+		packed = mix(packed, packed * vec3(0.76, 0.72, 0.68), 0.4 * (1.0 - smoothstep(0.55, 1.0, road)));
 		col = mix(col, packed, road);
-		rut = road * smoothstep(0.45, 0.8, lane) * near_f;
-		col *= 1.0 - 0.18 * rut;
-		rough = mix(rough, 0.82, road);
+		col *= 1.0 - 0.20 * road * smoothstep(0.45, 0.8, vnoise(p * 0.22)) * near_f;
+		rough = mix(rough, 0.74 - 0.3 * smoothstep(0.55, 0.8, m2.b), road);
+		spec = mix(spec, 0.3, road);
 	}
-	// micro bump
-	float bump_f = 1.0 - smoothstep(35.0, 160.0, dist);
+
+	// shore wetness + caustics below the water line
+	float below = water_level - wpos.y;
+	float wet = smoothstep(-0.9, 0.1, below) * step(-500.0, water_level);
+	col *= 1.0 - 0.34 * wet;
+	rough = mix(rough, 0.12, wet * (1.0 - lava)); spec = mix(spec, 0.55, wet);
+	vec3 glow = vec3(0.0);
+	if (caustics > 0.01 && below > 0.0 && mid_f > 0.01) {
+		vec2 cp = p * 0.55 + vec2(sin(p.y * 0.3 + TIME * 0.5), cos(p.x * 0.3 + TIME * 0.4)) * 0.35;
+		float c = web(cp, TIME * 1.3) * 0.7 + web(cp * 1.7 + 5.0, -TIME * 1.7) * 0.5;
+		glow += vec3(0.55, 0.95, 0.90) * c * caustics * smoothstep(0.0, 0.5, below) * exp(-below * 0.28) * mid_f * 0.75;
+	}
+	// glowing lava cracks on dark ground
+	if (lava > 0.01) {
+		float heat = smoothstep(0.54, 0.70, fbm(p * 0.035 + 4.0)) + smoothstep(9.0, 0.0, wpos.y - water_level);
+		float crack = smoothstep(0.13, 0.0, texture(mask_tex, p * 0.045).a);
+		float pulse = 0.75 + 0.25 * sin(TIME * 1.4 + m2.r * 12.0);
+		glow += vec3(2.2, 0.52, 0.07) * crack * clamp(heat, 0.0, 1.0) * pulse * (1.0 - road) * lava;
+		col = mix(col, col * 0.55, crack);
+	}
+
+	// normal mapping: detail normals projected from above, blended with side projections on cliffs
+	float bump_f = 1.0 - smoothstep(45.0, 220.0, dist);
 	vec3 nw = N;
 	if (bump_f > 0.01) {
-		vec2 e = vec2(0.22, 0.0);
-		float h0 = fbm2(p * 1.7); float hx = fbm2((p + e.xy) * 1.7); float hz = fbm2((p + e.yx) * 1.7);
-		vec3 bump = vec3(-(hx - h0), 0.0, -(hz - h0)) * mix(0.85, 0.2, ice) * bump_f * (1.0 + 0.8 * rockm);
-		nw = normalize(N + bump);
+		vec2 ny = texture(normal_tex, p * 0.16).xy * 2.0 - 1.0;
+		ny += (texture(normal_tex, ROT * p * 0.71).xy * 2.0 - 1.0) * 0.7;
+		vec2 nx = texture(normal_tex, wpos.zy * 0.12).xy * 2.0 - 1.0;
+		vec2 nz = texture(normal_tex, wpos.xy * 0.12).xy * 2.0 - 1.0;
+		vec3 d = vec3(ny.x, 0.0, ny.y) * tw.y + (vec3(0.0, -nx.y, nx.x) * tw.x + vec3(nz.x, -nz.y, 0.0) * tw.z) * 2.0;
+		float k = mix(0.55, 0.06, ice) * mix(1.0, 0.35, road) * mix(1.0, 0.45, snow);
+		nw = normalize(N + d * k * bump_f);
+		nw = normalize(nw + vec3(0.0, 0.0, cos(rip_ph)) * sand * (1.0 - road) * 0.22 * near_f);
 	}
-	// cheap contact darkening in creases for depth
-	col *= 1.0 - 0.18 * smoothstep(0.1, 0.5, slope) * (1.0 - rockm);
+	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 4.0);
+	glow += rim_col.rgb * fres * (0.05 + 0.10 * (snow + ice)) * (1.0 - road);
 	NORMAL = (VIEW_MATRIX * vec4(nw, 0.0)).xyz;
-	ALBEDO = col; ROUGHNESS = rough; SPECULAR = spec;
-	EMISSION = vec3(sparkle * 0.9);
+	ALBEDO = col * mix(1.0, ao, 0.55);
+	AO = ao;
+	AO_LIGHT_AFFECT = 0.35;
+	ROUGHNESS = clamp(rough, 0.03, 1.0); SPECULAR = spec;
+	EMISSION = glow + vec3(sparkle * 1.6);
 }

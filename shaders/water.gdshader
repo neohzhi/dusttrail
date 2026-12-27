@@ -1,35 +1,53 @@
 shader_type spatial;
-// Water: ripples + fresnel, plus shoreline foam / soft edge / depth tint from a baked depth map (see world.gd).
-uniform vec4 shallow : source_color = vec4(0.18, 0.45, 0.52, 1.0);
-uniform vec4 deep : source_color = vec4(0.04, 0.16, 0.26, 1.0);
+// Water: flowing normal maps, planar reflection, fresnel, refraction of the bed, depth tint from a baked depth map,
+// shoreline foam and sun/moon glitter. World position only, so it is identical on every renderer.
+render_mode depth_draw_opaque, cull_disabled;
+uniform vec4 shallow : source_color = vec4(0.18, 0.55, 0.60, 1.0);
+uniform vec4 deep : source_color = vec4(0.02, 0.12, 0.22, 1.0);
+uniform vec4 sky_col : source_color = vec4(0.6, 0.75, 0.9, 1.0);
 uniform sampler2D depthmap : filter_linear, repeat_disable;
-uniform float extent = 512.0;
+uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D mask_tex : filter_linear_mipmap, repeat_enable;
+uniform sampler2D reflection_tex : source_color, filter_linear, repeat_disable;
+uniform sampler2D screen_tex : hint_screen_texture, filter_linear, repeat_disable;
+uniform float has_reflection = 0.0;
+uniform float clarity = 1.0;
+uniform float mirror_base = 0.3;
+uniform float wave_k = 0.6;
+uniform float extent = 1280.0;
 varying vec3 wp;
-float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-float vnoise(vec2 p) {
-	vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
-}
 void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 void fragment() {
-	vec2 p = wp.xz; float t = TIME * 0.55;
-	float d = texture(depthmap, p / extent + 0.5).r;          // metres of water above the ground here
-	vec2 w1 = vec2(vnoise(p * 0.45 + vec2(t, 0.0)), vnoise(p * 0.45 + vec2(0.0, t * 0.8)));
-	vec2 w2 = vec2(vnoise(p * 1.9 - vec2(t * 1.3, 0.0)), vnoise(p * 1.9 + vec2(0.0, -t)));
-	float calm = smoothstep(0.0, 1.2, d);                       // ripples die down at the shore
-	vec3 n = normalize(vec3(((w1.x - 0.5) * 0.55 + (w2.x - 0.5) * 0.3) * (0.4 + 0.6 * calm), 1.0, ((w1.y - 0.5) * 0.55 + (w2.y - 0.5) * 0.3) * (0.4 + 0.6 * calm)));
-	NORMAL = (VIEW_MATRIX * vec4(n, 0.0)).xyz;
-	float fres = pow(1.0 - clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0), 3.0);
-	float depth_t = clamp(d / 5.0, 0.0, 1.0);
-	vec3 col = mix(shallow.rgb, deep.rgb, clamp(0.25 + 0.5 * depth_t + 0.2 * w1.x, 0.0, 1.0));
-	// shoreline foam: bands that drift in and out
-	float wob = 0.12 * sin(TIME * 1.1 + p.x * 0.7 + p.y * 0.5) + 0.18 * (w2.y - 0.5);
-	float foam = smoothstep(0.55, 0.0, d + wob) * step(0.0, d + 0.2);
-	float foam2 = smoothstep(0.08, 0.0, abs(d - 0.9 - 0.35 * sin(TIME * 0.8 + p.x * 0.3))) * 0.35 * step(0.0, d);
-	col = mix(col, vec3(0.93, 0.97, 1.0), clamp(foam + foam2, 0.0, 1.0) * (0.55 + 0.45 * w2.x));
-	ALBEDO = col;
-	ALPHA = mix(0.62, 0.93, fres);
-	ALPHA = mix(ALPHA, 0.95, clamp(foam, 0.0, 1.0));
-	ALPHA *= smoothstep(-0.05, 0.28, d);                          // soft edge instead of a hard cut where water meets the ground
-	ROUGHNESS = mix(0.05, 0.6, clamp(foam, 0.0, 1.0)); SPECULAR = 0.9; METALLIC = 0.15;
+	vec2 p = wp.xz; float t = TIME;
+	float d = texture(depthmap, p / extent + 0.5).r;
+	vec2 a = texture(normal_tex, p * 0.045 + vec2(t * 0.012, t * 0.008)).xy * 2.0 - 1.0;
+	vec2 b = texture(normal_tex, p * 0.13 - vec2(t * 0.022, -t * 0.015)).xy * 2.0 - 1.0;
+	float calm = 0.35 + 0.65 * smoothstep(0.0, 2.0, d);
+	vec2 wave = (a * 0.30 + b * 0.18) * calm * wave_k;
+	vec3 n = normalize(vec3(wave.x, 1.0, wave.y));
+	vec3 nv = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
+	float fres = 0.02 + 0.98 * pow(1.0 - clamp(dot(nv, VIEW), 0.0, 1.0), 5.0);
+	float depth_t = 1.0 - exp(-max(d, 0.0) * 0.55);
+	vec3 body = mix(shallow.rgb, deep.rgb, depth_t);
+	// refraction: the lake bed (with its caustics) seen through shallow water
+	vec3 bed = texture(screen_tex, SCREEN_UV + wave * 0.035).rgb;
+	float see = exp(-max(d, 0.0) * 0.75 / max(clarity, 0.05)) * (1.0 - fres);
+	vec3 refr = mix(body, bed * mix(vec3(1.0), shallow.rgb * 1.6, clamp(d * 0.6, 0.0, 1.0)), see);
+	vec3 refl = sky_col.rgb;
+	if (has_reflection > 0.5) {
+		vec2 ruv = vec2(SCREEN_UV.x, 1.0 - SCREEN_UV.y) + wave * vec2(0.05, 0.09);
+		refl = texture(reflection_tex, clamp(ruv, vec2(0.002), vec2(0.998))).rgb;
+	}
+	float mirror = clamp(fres * 1.5 + mirror_base, 0.0, 0.95);
+	// foam
+	float wob = 0.14 * sin(t * 1.1 + p.x * 0.7 + p.y * 0.5) + (texture(mask_tex, p * 0.12 + t * 0.02).r - 0.5) * 0.5;
+	float foam = smoothstep(0.50, 0.0, d + wob) * step(0.0, d + 0.2);
+	foam += smoothstep(0.10, 0.0, abs(d - 0.85 - 0.30 * sin(t * 0.8 + p.x * 0.3))) * 0.3 * step(0.0, d);
+	foam *= smoothstep(0.35, 0.75, texture(mask_tex, p * 0.31 - t * 0.03).g + 0.25);
+	ALBEDO = vec3(0.0);
+	ALBEDO = mix(vec3(0.0), vec3(0.9, 0.95, 1.0), clamp(foam, 0.0, 1.0));
+	EMISSION = mix(refr, refl, mirror) * (1.0 - clamp(foam, 0.0, 1.0));
+	NORMAL = nv;
+	ROUGHNESS = mix(0.06, 0.7, clamp(foam, 0.0, 1.0)); SPECULAR = 0.5; METALLIC = 0.0;
+	ALPHA = smoothstep(-0.05, 0.22, d);
 }

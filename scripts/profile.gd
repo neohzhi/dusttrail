@@ -4,6 +4,7 @@ extends Node
 
 signal changed
 signal level_up(level: int)
+signal photo_taken(spot_id: String)
 signal notice(text: String, kind: String)       # "xp", "cash", "challenge", "level", "record"
 
 const PATH := "user://profile.cfg"
@@ -38,6 +39,7 @@ var upgrades: Dictionary = {}       # truck index (String) -> [engine, grip, sus
 var looks: Dictionary = {}          # truck index (String) -> TruckLook array (custom colours + finish)
 var records: Dictionary = {}        # "m<map>s<seed>" -> best lap seconds
 var challenges: Dictionary = {"date": "", "list": []}
+var photos: Array = []             # photo spot ids ever captured ("map:index")
 var runs := 0
 var _dirty := false
 var _save_t := 0.0
@@ -235,6 +237,25 @@ func submit_lap(map_idx: int, seed_v: int, t: float) -> bool:
 	return false
 
 
+## A vista was framed and captured. The first time pays out.
+func capture_spot(id: String, title: String) -> void:
+	if not photos.has(id):
+		photos.append(id)
+		add_cash(150, true)
+		add_xp(90, true)
+		notice.emit("VISTA CAPTURED   %s   +$150  +90 XP" % title, "record")
+		save_all()
+	photo_taken.emit(id)
+
+
+func photos_on_map(map_idx: int) -> int:
+	var n := 0
+	for p in photos:
+		if str(p).begins_with("%d:" % map_idx):
+			n += 1
+	return n
+
+
 # ------------------------------------------------------------------ daily challenges
 func _roll_challenges() -> void:
 	var today := Time.get_date_string_from_system()
@@ -273,6 +294,7 @@ func save_all() -> void:
 	cf.set_value("p", "upgrades", upgrades)
 	cf.set_value("p", "looks", looks)
 	cf.set_value("p", "records", records)
+	cf.set_value("p", "photos", photos)
 	cf.set_value("p", "challenges", challenges)
 	cf.save(PATH)
 
@@ -296,6 +318,8 @@ func load_all() -> void:
 			upgrades[k] = [0, 0, 0, 0, 0]
 	var rc: Variant = cf.get_value("p", "records", {})
 	records = rc if rc is Dictionary else {}
+	var ph: Variant = cf.get_value("p", "photos", [])
+	photos = ph if ph is Array else []
 	var ch: Variant = cf.get_value("p", "challenges", {})
 	challenges = ch if ch is Dictionary else {"date": "", "list": []}
 
@@ -307,6 +331,7 @@ func reset_all() -> void:
 	upgrades = {}
 	looks = {}
 	records = {}
+	photos = []
 	challenges = {"date": "", "list": []}
 	_roll_challenges()
 	save_all()

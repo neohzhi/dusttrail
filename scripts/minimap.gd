@@ -34,7 +34,7 @@ func _draw_impl() -> void:
 		var pad := 6.0 * k
 		draw_texture_rect(tex, Rect2(Vector2(pad, pad), Vector2(size_px - pad * 2.0, size_px - pad * 2.0)), false, Color(1, 1, 1, 0.92))
 	var centre := Vector2(size_px, size_px) * 0.5
-	if data["mode"] == "race":
+	if data.get("track", data["mode"] == "race"):
 		var cps: Array = data["cps"]
 		var pts := PackedVector2Array()
 		for p in cps:

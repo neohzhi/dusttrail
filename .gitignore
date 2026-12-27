@@ -27,3 +27,6 @@ desktop.ini
 screenshots/
 *.log
 .env
+
+# Godot import sidecars (regenerated locally; the game loads assets from the raw files)
+*.import

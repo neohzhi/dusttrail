@@ -33,6 +33,18 @@ const Assets := preload("res://scripts/assets.gd")
 const Dressing := preload("res://scripts/dressing.gd")
 const TruckLook := preload("res://scripts/truck_look.gd")
 const Rope := preload("res://scripts/rope.gd")
+const Solid := preload("res://scripts/solid.gd")
+const Modes := preload("res://scripts/modes.gd")
+const Rounds := preload("res://scripts/rounds.gd")
+const PhotoMode := preload("res://scripts/photo_mode.gd")
+var rounds: Node
+var photo: CanvasLayer
+var _spot_hint := 0.0
+const Vistas := preload("res://scripts/vistas.gd")
+const Reflection := preload("res://scripts/reflection.gd")
+const GfxTex := preload("res://scripts/gfx_tex.gd")
+var lake := Vector3.ZERO       # hero lake (centre x, centre z, radius) beside the race road; radius 0 = none
+var vistas: Node3D
 
 const HALF := 640.0
 const CELLS := 400
@@ -149,22 +161,40 @@ var _landmark_root: Node3D
 
 ## Time of day, chosen from the shared world seed so every player sees the same light (0 = day, 1 = golden hour, 2 = dawn).
 var _tod := 0
-const TOD_NAMES := ["", "Golden hour", "Dawn"]
+const TOD_NAMES := ["", "Golden hour", "Dawn", "Night"]
 
 
 func _pick_tod() -> int:
 	for a in OS.get_cmdline_user_args():
 		if str(a).begins_with("--tod="):
-			return clampi(int(str(a).get_slice("=", 1)), 0, 2)
+			return clampi(int(str(a).get_slice("=", 1)), 0, 3)
+	if Net.tod_sel >= 0:
+		return Net.tod_sel
+	if Net.map_idx >= 4:
+		return 0          # the newer maps have their own signature skies unless a time is chosen
 	var r := posmod(Net.world_seed * 2654435761 + Net.map_idx * 97, 10)
 	return 0 if r < 5 else (1 if r < 8 else 2)
 
 
 func _with_tod(m: Dictionary) -> Dictionary:
 	_tod = _pick_tod()
+	if bool(m["night"]):
+		_tod = 0          # this map is always a polar night
 	if _tod == 0:
 		return m
 	var rot: Vector3 = m["sun_rot"]
+	if _tod == 3:
+		m["night"] = true
+		m["sun_rot"] = Vector3(-36.0, rot.y, rot.z)
+		m["sun"] = Color(0.60, 0.72, 1.0)
+		m["sun_e"] = 0.55
+		m["sky_top"] = Color("050b20")
+		m["sky_hor"] = (m["sky_hor"] as Color).lerp(Color("1b3054"), 0.86)
+		m["fog"] = (m["fog"] as Color).lerp(Color("14243f"), 0.86)
+		m["exposure"] = 1.05
+		m["glow"] = float(m["glow"]) * 1.3
+		m["clouds"] = 0.22
+		return m
 	if _tod == 1:
 		m["sun_rot"] = Vector3(-13.0, rot.y, rot.z)
 		m["sun"] = Color(1.0, 0.66, 0.38)
@@ -201,6 +231,8 @@ func _ready() -> void:
 	_dn.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	_dn.frequency = 0.07
 	_gen_cp_positions()
+	_plan_lake()
+	_aim_sun()
 	_build_road()
 	_build_environment()
 	_build_terrain()
@@ -209,6 +241,9 @@ func _ready() -> void:
 	_landmark_root.name = "Landmarks"
 	add_child(_landmark_root)
 	Dressing.landmarks(self, _landmark_root)
+	vistas = Vistas.new()
+	add_child(vistas)
+	vistas.setup(self)
 	_build_props()
 	_stunts = Stunts.new()
 	add_child(_stunts)
@@ -220,6 +255,12 @@ func _ready() -> void:
 	_events = Events.new()
 	add_child(_events)
 	_events.setup(self)
+	rounds = Rounds.new()
+	add_child(rounds)
+	rounds.setup(self)
+	photo = PhotoMode.new()
+	add_child(photo)
+	photo.setup(self)
 	_first_run_tips()
 	_stunts.coin_collected.connect(_on_coin)
 	_stunts.pad_hit.connect(_on_pad)
@@ -282,7 +323,38 @@ func base_height(x: float, z: float) -> float:
 		h = (f + smoothstep(0.30, 0.70, t - f)) * ter
 	h += _dn.get_noise_2d(x, z) * 0.10 * flat          # a little surface texture, well below wheel size
 	var rim := smoothstep(HALF * 0.74, HALF * 0.97, d)
-	return h + rim * rim * 90.0
+	h += rim * rim * 90.0
+	if lake.z > 0.0:
+		var ld := Vector2(x - lake.x, z - lake.y).length()
+		if ld < lake.z * 1.45:
+			h = lerpf(h, water_level - 3.2, 1.0 - smoothstep(lake.z * 0.72, lake.z * 1.45, ld))
+	return h
+
+
+## Turn the sun (or moon) to suit the hero view: side light from behind the camera by day, a moon hanging in frame
+## at night, so the first photo spot is always lit like a postcard.
+func _aim_sun() -> void:
+	var mid: Vector3 = (_cp_pos[1] + _cp_pos[2]) * 0.5
+	var d := -Vector2(mid.x, mid.z).normalized()
+	var rot: Vector3 = _map["sun_rot"]
+	if bool(_map["night"]):
+		rot = Vector3(-21.0, rad_to_deg(atan2(d.x, d.y)) + 28.0, rot.z)
+	else:
+		rot.y = rad_to_deg(atan2(-d.x, -d.y)) + 58.0
+	_map["sun_rot"] = rot
+
+
+## Maps with open water (or lava) get a guaranteed lake beside the second road stretch, so the first hero view
+## always has a mirror in front of it.
+func _plan_lake() -> void:
+	if water_level < -100.0:
+		return
+	var a: Vector3 = _cp_pos[1]
+	var b: Vector3 = _cp_pos[2]
+	var mid := (a + b) * 0.5
+	var inward := -Vector2(mid.x, mid.z).normalized()
+	var c := Vector2(mid.x, mid.z) + inward * 82.0
+	lake = Vector3(c.x, c.y, 50.0)
 
 
 func height_at(x: float, z: float) -> float:
@@ -462,8 +534,8 @@ func _surface_from(x: float, z: float, h: float, ny: float) -> int:
 	var zv: float = _zone.get_noise_2d(x, z)
 	var steep := ny < 0.80
 	if _road_ready and _road_lookup(x, z).x > 0.5:
-		return [Maps.DIRT, Maps.HARDPACK, Maps.GRAVEL, Maps.DIRT][clampi(Net.map_idx, 0, 3)]
-	match Net.map_idx:
+		return [Maps.DIRT, Maps.HARDPACK, Maps.GRAVEL, Maps.DIRT][int(_map["rule"])]
+	match int(_map["rule"]):
 		0:  # Highlands
 			if d < 40.0:
 				return Maps.GRASS
@@ -591,38 +663,65 @@ func _build_environment() -> void:
 	sm.set_shader_parameter("sun_dir", sun_basis.z)
 	sm.set_shader_parameter("sun_col", _map["sun"])
 	sm.set_shader_parameter("cloud_cover", float(_map.get("clouds", 0.45)))
+	var night: bool = bool(_map["night"])
+	sm.set_shader_parameter("night", 1.0 if night else 0.0)
+	sm.set_shader_parameter("ash", 0.8 if _map["water_kind"] == "lava" else 0.0)
+	sm.set_shader_parameter("aurora", 1.0 if night and int(_map["rule"]) == 2 else (0.35 if night else 0.0))
 	sky.sky_material = sm
+	sky.radiance_size = Sky.RADIANCE_SIZE_128
+	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 0.8 if _tod == 0 else 1.0   # low sun: lift the shadows a little
+	if night:
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_color = Color(0.20, 0.30, 0.52)
+		env.ambient_light_energy = 0.75
+	if _map["water_kind"] == "lava" and _tod == 0:     # warm bounce off the lava keeps the ground readable
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_color = Color(0.72, 0.36, 0.27)
+		env.ambient_light_energy = 0.85
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_exposure = float(_map["exposure"]) * 1.05
+	env.tonemap_white = 1.0
+	# emissive bloom: lamps, lava, crystals, lanterns, nitro flames and the low sun spill light
+	var glow: float = float(_map["glow"])
 	env.glow_enabled = true
-	env.glow_intensity = 0.85
-	env.glow_bloom = 0.10
-	env.glow_hdr_threshold = 0.95
-	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
-	if Net.map_idx == 2:          # snow is already near white: bloom would erase the terrain detail
-		env.glow_intensity = 0.4
-		env.glow_bloom = 0.0
-		env.glow_hdr_threshold = 1.25
+	env.glow_intensity = glow
+	env.glow_bloom = 0.0 if int(_map["rule"]) == 2 and not night else 0.025
+	env.glow_hdr_threshold = 1.25 if int(_map["rule"]) == 2 and not night else 0.95
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT if not night else Environment.GLOW_BLEND_MODE_SCREEN
+	env.set_glow_level(1, 0.6)
+	env.set_glow_level(3, 1.0)
+	env.set_glow_level(5, 0.7)
 	env.fog_enabled = true
 	env.fog_light_color = _map["fog"]
 	env.fog_density = float(_map["fog_d"])
-	env.fog_sky_affect = 0.35
+	env.fog_sun_scatter = 0.0 if night else 0.22
+	env.fog_sky_affect = 0.2 if night else 0.18
 	env.fog_aerial_perspective = 0.35
+	env.fog_height = (water_level if water_level > -100.0 else -8.0) + 3.0
+	env.fog_height_density = 0.004      # a little mist lying in the hollows and over the water
 	if Settings.advanced_gfx():
 		env.ssao_enabled = true
-		env.ssao_radius = 1.6
-		env.ssao_intensity = 2.2
-		env.ssil_enabled = true
+		env.ssao_radius = 1.8
+		env.ssao_intensity = 2.4
+		env.ssao_light_affect = 0.15
+		env.ssil_enabled = Settings.quality() >= 3
 		env.ssr_enabled = true
 		env.ssr_max_steps = 48
 		env.volumetric_fog_enabled = true
-		env.volumetric_fog_density = 0.004
-		env.volumetric_fog_albedo = (_map["fog"] as Color).lightened(0.2)
+		env.volumetric_fog_density = float(_map["vol"]) * 0.55
+		env.volumetric_fog_albedo = (_map["fog"] as Color).lightened(0.25)
+		env.volumetric_fog_anisotropy = 0.6
+		env.volumetric_fog_length = 140.0
+		env.volumetric_fog_sky_affect = 0.0
+		env.volumetric_fog_ambient_inject = 0.15
+		if night or _map["water_kind"] == "lava":
+			env.volumetric_fog_emission = _map["fog"]
+			env.volumetric_fog_emission_energy = 0.06
 	_env = env
 	var we := WorldEnvironment.new()
 	we.environment = env
@@ -633,6 +732,8 @@ func _build_environment() -> void:
 	_sun.light_energy = float(_map["sun_e"])
 	_sun.shadow_enabled = Settings.shadows_on()
 	_sun.shadow_blur = 1.6
+	# soft shadows: a real sun disc gives contact-hardening penumbrae (Forward+)
+	_sun.light_angular_distance = 0.7 if Settings.quality() >= 2 else 0.0
 	add_child(_sun)
 	_apply_shadow_quality()
 	get_viewport().msaa_3d = Settings.msaa()
@@ -699,9 +800,29 @@ func _build_terrain() -> void:
 			colors[k] = c
 			uv[k] = Vector2(1.0 if sid == Maps.ICE else 0.0, 1.0 if sid == Maps.SNOW else 0.0)
 			uv2[k] = Vector2(1.0 if sid == Maps.MUD else 0.0, 1.0 if sid == Maps.SAND else (0.5 if sid == Maps.GRAVEL else 0.0))
+	# baked ambient occlusion: how much higher the surroundings are than this vertex (hollows and gullies darken)
+	var aos := PackedFloat32Array()
+	aos.resize(n * n)
+	var offs := [Vector2i(-3, 0), Vector2i(3, 0), Vector2i(0, -3), Vector2i(0, 3), Vector2i(-7, -7), Vector2i(7, -7), Vector2i(-7, 7), Vector2i(7, 7)]
+	for j in n:
+		for i in n:
+			var h0 := hgrid[j * n + i]
+			var occ := 0.0
+			for o in offs:
+				var ov: Vector2i = o
+				var hh := hgrid[clampi(j + ov.y, 0, n - 1) * n + clampi(i + ov.x, 0, n - 1)]
+				occ += maxf(0.0, hh - h0) / (maxf(absf(ov.x), absf(ov.y)) * step)
+			aos[j * n + i] = clampf(1.0 - occ * 0.55, 0.45, 1.0)
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://shaders/terrain.gdshader")
-	mat.set_shader_parameter("snow_tint", Color(0.93, 0.96, 1.0) if Net.map_idx == 2 else Color(0.9, 0.93, 0.96))
+	mat.set_shader_parameter("normal_tex", GfxTex.normal_map())
+	mat.set_shader_parameter("mask_tex", GfxTex.mask())
+	mat.set_shader_parameter("snow_tint", Color(0.93, 0.96, 1.0) if int(_map["rule"]) == 2 else Color(0.9, 0.93, 0.96))
+	mat.set_shader_parameter("rim_col", _map["sky_hor"])
+	mat.set_shader_parameter("strata_col", (_map["rock_col"] as Color) * 0.95)
+	mat.set_shader_parameter("water_level", water_level)
+	mat.set_shader_parameter("caustics", 0.0 if _map["water_kind"] == "lava" or water_level < -100.0 else (1.0 if Net.map_idx == 7 else 0.55))
+	mat.set_shader_parameter("lava", 1.0 if _map["water_kind"] == "lava" else 0.0)
 	var body := StaticBody3D.new()
 	body.name = "Terrain"
 	# --- visual chunks
@@ -714,6 +835,7 @@ func _build_terrain() -> void:
 			var cu := PackedVector2Array()
 			var cu2 := PackedVector2Array()
 			var cidx := PackedInt32Array()
+			var cao := PackedFloat32Array()
 			var w := per + 1
 			for j in w:
 				for i in w:
@@ -723,6 +845,7 @@ func _build_terrain() -> void:
 					cc.append(colors[k])
 					cu.append(uv[k])
 					cu2.append(uv2[k])
+					cao.append(aos[k])
 			for j in per:
 				for i in per:
 					var a := j * w + i
@@ -738,8 +861,9 @@ func _build_terrain() -> void:
 			arr[Mesh.ARRAY_TEX_UV] = cu
 			arr[Mesh.ARRAY_TEX_UV2] = cu2
 			arr[Mesh.ARRAY_INDEX] = cidx
+			arr[Mesh.ARRAY_CUSTOM0] = cao
 			var cm := ArrayMesh.new()
-			cm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+			cm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr, [], {}, Mesh.ARRAY_CUSTOM_R_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 			cm.surface_set_material(0, mat)
 			var mi := MeshInstance3D.new()
 			mi.mesh = cm
@@ -790,13 +914,46 @@ func _build_water() -> void:
 	pl.size = Vector2(HALF * 2.0, HALF * 2.0)
 	mi.mesh = pl
 	var m := ShaderMaterial.new()
-	m.shader = load("res://shaders/water.gdshader")
+	var lava: bool = _map["water_kind"] == "lava"
+	m.shader = load("res://shaders/lava.gdshader" if lava else "res://shaders/water.gdshader")
 	m.set_shader_parameter("depthmap", _water_depth_texture())
 	m.set_shader_parameter("extent", HALF * 2.0)
+	m.set_shader_parameter("mask_tex", GfxTex.mask())
 	mi.material_override = m
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.position = Vector3(0, water_level, 0)
+	mi.layers = Reflection.LAYER_WATER
 	add_child(mi)
+	if lava:
+		if lake.z > 0.0:
+			var ol := OmniLight3D.new()
+			ol.light_color = Color(1.0, 0.36, 0.06)
+			ol.light_energy = 6.0
+			ol.omni_range = 95.0
+			ol.position = Vector3(lake.x, water_level + 6.0, lake.y)
+			add_child(ol)
+		return
+	m.set_shader_parameter("normal_tex", GfxTex.normal_map())
+	var tint: Color = _map["sky_hor"]
+	m.set_shader_parameter("sky_col", tint)
+	match Net.map_idx:
+		7:  # tropical lagoon: clear turquoise, the bed and its caustics show through
+			m.set_shader_parameter("shallow", Color(0.10, 0.80, 0.74))
+			m.set_shader_parameter("deep", Color(0.0, 0.26, 0.46))
+		5:
+			m.set_shader_parameter("shallow", Color(0.05, 0.16, 0.24))
+			m.set_shader_parameter("deep", Color(0.004, 0.02, 0.055))
+		4:
+			m.set_shader_parameter("shallow", Color(0.22, 0.44, 0.50))
+			m.set_shader_parameter("deep", Color(0.04, 0.12, 0.22))
+	# how mirror-like and how choppy each map's water is
+	var look: Array = {4: [0.48, 0.45, 0.45], 5: [0.55, 0.5, 0.6], 7: [0.10, 0.8, 2.6]}.get(Net.map_idx, [0.34, 0.6, 1.0])
+	m.set_shader_parameter("mirror_base", look[0])
+	m.set_shader_parameter("wave_k", look[1])
+	m.set_shader_parameter("clarity", look[2])
+	var refl := Reflection.new()
+	add_child(refl)
+	refl.setup(water_level, m, _env)
 
 
 func _vc_mat() -> StandardMaterial3D:
@@ -820,14 +977,14 @@ func _sway_mat() -> ShaderMaterial:
 func _build_props() -> void:
 	var rock_meshes: Array = Assets.meshes("rocks")
 	var kind: String = _map["props"]
-	var tree_file := {"pine": "conifers", "snowpine": "conifers_snow", "cactus": "cacti", "pillar": "pillars"}.get(kind, "conifers") as String
+	var tree_file := {"pine": "conifers", "snowpine": "conifers_snow", "cactus": "cacti", "pillar": "pillars", "sakura": "sakura", "volcanic": "deadwood", "palm": "palms"}.get(kind, "conifers") as String
 	var tree_meshes: Array = Assets.meshes(tree_file)
 	if rock_meshes.is_empty() or tree_meshes.is_empty():
 		_build_props_legacy()
 		return
 	if kind == "cactus":
 		tree_meshes = tree_meshes.slice(0, 4)
-	var dead_meshes: Array = Assets.meshes("deadwood") if kind != "snowpine" and kind != "cactus" else []
+	var dead_meshes: Array = Assets.meshes("deadwood") if kind == "pine" or kind == "pillar" else []
 	var rng := RandomNumberGenerator.new()
 	rng.seed = Net.world_seed * 7 + 1
 	var rock_base: Color = _map["rock_col"]
@@ -846,7 +1003,15 @@ func _build_props() -> void:
 	var juni_mat := Assets.prop_material(Color(0.05, 0.11, 0.08), Color(0.22, 0.34, 0.24), Color(0.5, 0.6, 0.7), Color(0.26, 0.18, 0.12), 0.0, 0.9, 0.03, 1.0, true)
 	# tree pools per map: [meshes, material key, weight, collider radius, collider height, scale range]
 	var pools: Array = []
-	pools.append([tree_meshes, "tree", 1.0, 0.45 if kind == "cactus" else (1.7 if kind == "pillar" else 0.36), 9.0 if kind == "pillar" else 3.4, Vector2(0.8, 1.5)])
+	var trunk_r: float = {"cactus": 0.45, "pillar": 1.7, "sakura": 0.45, "volcanic": 0.3, "palm": 0.3}.get(kind, 0.36)
+	pools.append([tree_meshes, "tree", 1.0, trunk_r, 9.0 if kind == "pillar" else 3.0, Vector2(0.8, 1.5) if kind != "sakura" else Vector2(0.7, 1.25)])
+	if kind == "sakura":
+		tree_mat = Assets.prop_material(Color(0.68, 0.18, 0.38), Color(0.98, 0.60, 0.74), Color(1.0, 0.90, 0.94), flora["bark"], 0.8, 0.85, 0.08, 0.75, true)
+		tree_mat.set_shader_parameter("rim", 0.15)
+	elif kind == "palm":
+		tree_mat = Assets.prop_material(flo_lo, flo_hi, flora["top"], flora["bark"], 0.3, 0.8, 0.14, 0.8, true)
+	elif kind == "volcanic":
+		tree_mat = Assets.prop_material(Color(0.06, 0.045, 0.04), Color(0.20, 0.14, 0.11), Color(0.3, 0.2, 0.15), flora["bark"], 0.0, 0.95)
 	match kind:
 		"pine":
 			pools.append([Assets.meshes("oaks"), "oak", 0.30, 0.42, 3.6, Vector2(0.8, 1.35)])
@@ -855,6 +1020,12 @@ func _build_props() -> void:
 			pools.append([Assets.meshes("acacias"), "acacia", 0.22, 0.32, 3.4, Vector2(0.9, 1.5)])
 		"pillar":
 			pools.append([Assets.meshes("junipers"), "juni", 0.55, 0.40, 3.0, Vector2(0.9, 1.5)])
+		"sakura":
+			pools.append([Assets.meshes("conifers"), "juni", 0.55, 0.36, 3.0, Vector2(0.8, 1.4)])
+			pools.append([Assets.meshes("birches"), "birch", 0.18, 0.22, 3.0, Vector2(0.8, 1.2)])
+		"palm":
+			pools.append([Assets.meshes("acacias"), "acacia", 0.35, 0.32, 3.0, Vector2(0.9, 1.4)])
+			pools.append([Assets.meshes("oaks"), "oak", 0.30, 0.42, 3.0, Vector2(0.7, 1.1)])
 	if not dead_meshes.is_empty():
 		pools.append([dead_meshes, "dead", 0.10, 0.3, 3.4, Vector2(0.9, 1.5)])
 	var pool_total := 0.0
@@ -870,15 +1041,22 @@ func _build_props() -> void:
 		var s := rng.randf_range(0.8, 3.2)
 		var vi := rng.randi_range(0, rock_meshes.size() - 1)
 		var ys := rng.randf_range(0.75, 1.15)
+		var tilt := Vector3(rng.randf_range(-0.08, 0.08), rng.randf() * TAU, rng.randf_range(-0.08, 0.08))
+		if p == Vector3.INF:
+			continue
 		var body := StaticBody3D.new()
 		var cs := CollisionShape3D.new()
-		cs.shape = rock_shapes[vi]
+		var hull := ConvexPolygonShape3D.new()     # scale baked into the points: exactly the drawn size
+		var pts := PackedVector3Array()
+		for q in (rock_shapes[vi] as ConvexPolygonShape3D).points:
+			pts.append(q * Vector3(s, s * ys, s))
+		hull.points = pts
+		cs.shape = hull
 		body.add_child(cs)
-		body.scale = Vector3(s, s * ys, s)
 		body.position = p + Vector3(0, 0.04 * s, 0)
-		body.rotation = Vector3(rng.randf_range(-0.08, 0.08), rng.randf() * TAU, rng.randf_range(-0.08, 0.08))
+		body.rotation = tilt
 		add_child(body)
-		_batch_add(batches, "rock", vi, rock_meshes[vi], body.transform)
+		_batch_add(batches, "rock", vi, rock_meshes[vi], Transform3D(body.basis * Basis.from_scale(Vector3(s, s * ys, s)), body.position))
 		body.set_meta("label", "Rock")
 		_solid.append(Vector3(p.x, p.z, 1.5 * s))
 		_anchors.append({"pos": p + Vector3(0, 0.8 * s, 0), "label": "Rock", "body": body})
@@ -886,6 +1064,8 @@ func _build_props() -> void:
 	match kind:
 		"cactus": label = "Cactus"
 		"pillar": label = "Pillar"
+		"palm": label = "Palm"
+		"sakura": label = "Cherry tree"
 	for i in int(_map["trees"]):
 		var p := _rand_spot(rng, 30.0, HALF * 0.75)
 		var pick := rng.randf() * pool_total
@@ -904,19 +1084,21 @@ func _build_props() -> void:
 		var vi := rng.randi_range(0, meshes_pool.size() - 1)
 		var lean := Vector2(rng.randf_range(-0.04, 0.04), rng.randf_range(-0.04, 0.04))
 		var yaw := rng.randf() * TAU
+		if p == Vector3.INF:
+			continue
+		var scl := Vector3(s, s, s) if kind != "pillar" or pkey != "tree" else Vector3(s * 0.85, s, s * 0.85)
 		var body := StaticBody3D.new()
 		var cs := CollisionShape3D.new()
 		var sh := CylinderShape3D.new()
-		sh.radius = float(pool[3])
-		sh.height = float(pool[4])
+		sh.radius = float(pool[3]) * scl.x
+		sh.height = float(pool[4]) * scl.y
 		cs.shape = sh
 		cs.position.y = sh.height * 0.5
 		body.add_child(cs)
-		body.scale = Vector3(s, s, s) if kind != "pillar" or pkey != "tree" else Vector3(s * 0.85, s, s * 0.85)
 		body.position = p
 		body.rotation = Vector3(lean.x, yaw, lean.y)
 		add_child(body)
-		_batch_add(batches, pkey if pkey != "tree" or kind != "pillar" else "pillar", vi, meshes_pool[vi], body.transform)
+		_batch_add(batches, pkey if pkey != "tree" or kind != "pillar" else "pillar", vi, meshes_pool[vi], Transform3D(body.basis * Basis.from_scale(scl), p))
 		var nm := label
 		match pkey:
 			"oak": nm = "Oak"
@@ -964,6 +1146,8 @@ func _build_props_legacy() -> void:
 		rock_shapes.append(rm.create_convex_shape(true, true))
 	for i in int(_map["rocks"]):
 		var p := _rand_spot(rng, 28.0, HALF * 0.7)
+		if p == Vector3.INF:
+			continue
 		var s := rng.randf_range(0.8, 3.2)
 		var vi := rng.randi_range(0, 5)
 		var ys := rng.randf_range(0.7, 1.1)
@@ -1001,6 +1185,8 @@ func _build_props_legacy() -> void:
 				variants.append(cp)
 	for i in int(_map["trees"]):
 		var p := _rand_spot(rng, 30.0, HALF * 0.75)
+		if p == Vector3.INF:
+			continue
 		var s := rng.randf_range(0.8, 1.6)
 		var vi := rng.randi_range(0, variants.size() - 1)
 		var lean := Vector2(rng.randf_range(-0.05, 0.05), rng.randf_range(-0.05, 0.05))
@@ -1126,7 +1312,10 @@ func _build_detail() -> void:
 	rng.seed = Net.world_seed * 13 + 5
 	var base: Color = _map["detail"]
 	# bushes
-	var plant_file := ["plants_green", "plants_dry", "plants_snow", "plants_dry"][clampi(Net.map_idx, 0, 3)] as String
+	var rule := int(_map["rule"])
+	var plant_file := ["plants_green", "plants_dry", "plants_snow", "plants_dry"][rule] as String
+	if _map["props"] == "palm" or _map["props"] == "sakura":
+		plant_file = "plants_green"
 	var bushes: Array = Assets.meshes(plant_file)
 	if plant_file == "plants_dry" and bushes.size() > 6:
 		bushes = bushes.slice(0, 6)      # sage, agave and tumbleweed only
@@ -1136,19 +1325,22 @@ func _build_detail() -> void:
 			bushes.append(MeshKit.bush(rng, base.lightened(0.05), base.lightened(0.5)))
 	else:
 		var fl: Dictionary = _map["flora"]
-		var plant_top := [Color(0.98, 0.55, 0.72), Color(0.98, 0.86, 0.35), Color(0.95, 0.97, 1.0), Color(0.95, 0.45, 0.3)][clampi(Net.map_idx, 0, 3)] as Color
+		var plant_top := [Color(0.98, 0.55, 0.72), Color(0.98, 0.86, 0.35), Color(0.95, 0.97, 1.0), Color(0.95, 0.45, 0.3)][rule] as Color
 		var lo := (fl["lo"] as Color) * 1.3 + Color(0.03, 0.05, 0.0)
 		var hi := (fl["hi"] as Color).lerp(Color(0.5, 0.62, 0.2), 0.25)
-		if Net.map_idx == 1 or Net.map_idx == 3:
+		if (rule == 1 or rule == 3) and plant_file == "plants_dry":
 			lo = Color(0.20, 0.25, 0.12)
 			hi = Color(0.52, 0.58, 0.34)
 		var twig := Color(0.34, 0.26, 0.17)
-		if Net.map_idx == 2:      # winter shrubs: frosted sage leaves on warm red-brown twigs
+		if rule == 2:      # winter shrubs: frosted sage leaves on warm red-brown twigs
 			lo = Color(0.16, 0.26, 0.23)
 			hi = Color(0.42, 0.52, 0.46)
 			twig = Color(0.56, 0.31, 0.19)
 		bush_mat = Assets.prop_material(lo, hi, plant_top, twig, 0.95, 0.95, 0.06, 1.0, true)
 		(bush_mat as ShaderMaterial).set_shader_parameter("height_ref", 1.3)
+		if _map["water_kind"] == "lava":     # fire-weed: dark stems with glowing seed heads
+			bush_mat = Assets.prop_material(Color(0.10, 0.06, 0.05), Color(0.30, 0.16, 0.10), Color(1.0, 0.35, 0.05), Color(0.08, 0.05, 0.04), 0.9, 0.95, 0.06, 1.0, true)
+			(bush_mat as ShaderMaterial).set_shader_parameter("glow", 0.25)
 	_scatter(rng, bushes, int(_map["detail_n"]), 8.0, 1.5, 0.7, 0.0, false, bush_mat)
 	# pebbles
 	var rock_base: Color = _map["rock_col"]
@@ -1156,12 +1348,15 @@ func _build_detail() -> void:
 	for v in 3:
 		pebbles.append(MeshKit.rock(rng, 0.22, 0.3, Vector3(1, 0.6, 1), _map["rock_top"], 0, rock_base))
 	_scatter(rng, pebbles, 520, 6.0, 1.6, 0.5, 0.02, false)
-	# flowers on the meadow
-	if Net.map_idx == 0:
+	# flowers on the meadows
+	if Net.map_idx in [0, 4, 7]:
 		var fl: Array = []
-		for c in [Color(0.95, 0.95, 0.9), Color(0.98, 0.85, 0.25), Color(0.9, 0.4, 0.55), Color(0.55, 0.5, 0.9)]:
+		var petals: Array = [Color(0.95, 0.95, 0.9), Color(0.98, 0.85, 0.25), Color(0.9, 0.4, 0.55), Color(0.55, 0.5, 0.9)]
+		if Net.map_idx == 4:
+			petals = [Color(1.0, 0.75, 0.85), Color(1.0, 0.55, 0.72), Color(0.98, 0.96, 0.98), Color(0.8, 0.6, 0.95)]
+		for c in petals:
 			fl.append(MeshKit.rock(rng, 0.09, 0.2, Vector3(1, 0.7, 1), c, 0, c))
-		_scatter(rng, fl, 700, 6.0, 1.0, 1.0, 0.14, true)
+		_scatter(rng, fl, 1600 if Net.map_idx == 4 else 800, 6.0, 1.0, 1.0, 0.14, Net.map_idx == 0)
 	_build_grass(rng)
 
 
@@ -1171,7 +1366,7 @@ func _scatter(rng: RandomNumberGenerator, meshes: Array, n: int, rmin: float, sm
 		per.append([])
 	for i in n:
 		var p := _rand_spot(rng, rmin, HALF * 0.88)
-		if in_exclusion(p.x, p.z):
+		if p == Vector3.INF or in_exclusion(p.x, p.z):
 			continue
 		if only_grass and _surface_from(p.x, p.z, p.y, _normal_y(p.x, p.z)) != Maps.GRASS:
 			continue
@@ -1203,6 +1398,8 @@ func _scatter(rng: RandomNumberGenerator, meshes: Array, n: int, rmin: float, sm
 func _build_grass(rng: RandomNumberGenerator) -> void:
 	var gm := ShaderMaterial.new()
 	gm.shader = load("res://shaders/grass.gdshader")
+	gm.set_shader_parameter("rim_col", (_map["sun"] as Color))
+	gm.set_shader_parameter("glow", 0.5 if _map["water_kind"] == "lava" else 0.0)
 	var gb: Color = _map["grass_base"]
 	var gt: Color = _map["grass_tip"]
 	var tufts: Array = [MeshKit.grass_tuft(rng, gb, gt, 8), MeshKit.grass_tuft(rng, gb, gt, 6), MeshKit.grass_tuft(rng, gb, gt, 10)]
@@ -1243,6 +1440,7 @@ func _build_grass(rng: RandomNumberGenerator) -> void:
 		mmi.material_override = gm
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mmi.visibility_range_end = 125.0
+		mmi.layers = Reflection.LAYER_GRASS
 		add_child(mmi)
 		_grass_mmis.append(mmi)
 	_apply_grass_density()
@@ -1274,8 +1472,8 @@ func _rand_spot(rng: RandomNumberGenerator, rmin: float, rmax: float) -> Vector3
 		var z := sin(a) * r
 		out = Vector3(x, height_at(x, z), z)
 		if not _near_gate(out) and _valid_spot(x, z) and road_weight(x, z) < 0.12 and not in_exclusion(x, z):
-			break
-	return out
+			return out
+	return Vector3.INF
 
 func _glow_mat(c: Color, energy: float) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
@@ -1529,8 +1727,9 @@ func _on_state() -> void:
 	var mode: String = Net.race["mode"]
 	var st: String = Net.race["state"]
 	_beacon_root.visible = (mode == "free")
-	_gate_root.visible = (mode == "race")
-	_curtain_root.visible = (mode == "race")
+	_gate_root.visible = Modes.is_track(mode)
+	Solid.set_solid(_gate_root, _gate_root.visible)     # hidden race dressing must not stay solid
+	_curtain_root.visible = Modes.is_track(mode)
 	# beacons
 	for i in _beacon_nodes.size():
 		var mi: MeshInstance3D = _beacon_nodes[i]
@@ -1544,7 +1743,12 @@ func _on_state() -> void:
 		_show_msg("All beacons found!\nNew round starting soon", 8.0)
 	# race transitions
 	if st != _prev_state or mode != _prev_mode:
-		if st == "countdown" and _local_car != null:
+		if st == "countdown":
+			rounds.begin()
+		if st == "countdown":
+			_cd_elapsed = 0.0
+			_cd_last = ""
+		if st == "countdown" and _local_car != null and Modes.is_track(mode):
 			_local_car.place(_grid_transform(_my_index()))
 			var bids: Array = Net.players.keys()
 			bids.sort()
@@ -1566,10 +1770,16 @@ func _on_state() -> void:
 			_pop_msg()
 			_play("go")
 		if st == "done":
-			_show_msg("Race finished!", 3.0)
-			_show_results()
+			_show_msg("Race finished!" if Modes.is_track(mode) else "Time!", 3.0)
+			if mode == "race" or mode == "elim" or mode == "trial":
+				_show_results()
+			else:
+				_results_lbl.text = rounds.results_text()
+				_results.visible = true
 		elif _results != null:
 			_results.visible = false
+		if st == "idle":
+			rounds.hide_ghost()
 	_prev_state = st
 	_prev_mode = mode
 	_refresh_gates()
@@ -1837,6 +2047,7 @@ func _update_crown(delta: float) -> void:
 
 
 func _on_coin(chain: int) -> void:
+	rounds.on_coin(chain)
 	_play("coin", -5.0, 1.0 + 0.045 * float(mini(chain, 14)))
 	if _style != null:
 		_style.on_coin(chain)
@@ -1886,18 +2097,47 @@ func _recover_at(p: int) -> Transform3D:
 ## AI racers: steer toward the next gate (cutting corners toward the one after), pace themselves with a
 ## per-driver skill and a gentle rubber band so the race stays close, use nitro on straights, and get
 ## themselves unstuck. Runs on the host PC only; bots exist only in solo races.
+func _countdown_tick(delta: float) -> void:
+	_cd_elapsed += delta
+	var left := 4.0 - _cd_elapsed
+	_msg_label.text = str(int(ceil(left - 1.0))) if left > 1.0 else "GET READY"
+	_msg_time = 0.5
+	if _msg_label.text != _cd_last:
+		_cd_last = _msg_label.text
+		_pop_msg()
+		if _cd_last.is_valid_int():
+			_play("tick")
+
+
+## Gates a driver has to pass this round (rush has no end).
+func _total_cps() -> int:
+	return 1 << 24 if str(Net.race["mode"]) == "rush" else K * int(Net.race["laps"])
+
+
+## "Press P" prompt beside a photo spot.
+func _update_spot_hint(delta: float) -> void:
+	_spot_hint -= delta
+	if _spot_hint > 0.0 or photo.active or _local_car == null or not is_instance_valid(_local_car):
+		return
+	var sp: Dictionary = vistas.nearest_spot(_local_car.global_position)
+	if sp.is_empty():
+		return
+	_spot_hint = 2.0
+	toast("%s  -  press %s for Photo Mode" % [sp["name"], Settings.binding_text("photo")])
+
+
 func _update_bots(delta: float) -> void:
 	if Net.bot_ids.is_empty() or not Net.is_host:
 		return
 	var st: String = Net.race["state"]
 	var prog: Dictionary = Net.race["progress"]
 	var me_p := _my_progress()
-	var total: int = K * int(Net.race["laps"])
+	var total: int = _total_cps()
 	for id in Net.bot_ids:
 		var car: DustCar = _cars.get(id)
 		if car == null or not is_instance_valid(car):
 			continue
-		car.locked = (st == "countdown")
+		car.locked = st == "countdown" or (Net.race.get("out", {}) as Dictionary).has(id)
 		var p := int(prog.get(id, 0))
 		if st != "racing" or p >= total:
 			car.bot_in = Vector3(0, 0.5 if car.speed_kmh > 4.0 else 0.0, 0)
@@ -2100,12 +2340,12 @@ func _update_waypoints() -> void:
 	var mode: String = Net.race["mode"]
 	var st: String = Net.race["state"]
 	if _local_car != null and is_instance_valid(_local_car) and not Net.ui_open and not _bigmap.visible and not _garage.visible:
-		if mode == "race" and (st == "racing" or st == "countdown"):
+		if Modes.is_track(mode) and (st == "racing" or st == "countdown"):
 			var p := _my_progress()
-			if p < K * int(Net.race["laps"]):
+			if p < _total_cps():
 				var n1 := (p + 1) % K
 				list.append({"pos": _cp_pos[n1], "color": Color(0.3, 1.0, 0.45), "label": "START / FINISH" if n1 == 0 else "CP %d" % n1, "strong": true})
-				if p + 1 < K * int(Net.race["laps"]):
+				if p + 1 < _total_cps():
 					list.append({"pos": _cp_pos[(p + 2) % K], "color": Color(0.45, 0.7, 1.0), "label": "", "strong": false})
 		elif mode == "free":
 			var cands: Array = []
@@ -2188,7 +2428,7 @@ func _grid_transform(i: int) -> Transform3D:
 
 
 func _default_spawn(i: int, is_local: bool) -> Transform3D:
-	if Net.race["mode"] == "race":
+	if Modes.is_track(str(Net.race["mode"])):
 		return _grid_transform(i)
 	var x := -6.0 + i * 4.5 + (Net.test_spawn_x if is_local else 0.0)
 	return Transform3D(Basis.IDENTITY, Vector3(x, 1.7, 0.0))
@@ -2245,7 +2485,7 @@ func _sync_cars() -> void:
 
 # ------------------------------------------------------------------ helpers used by cars
 func recover_transform(car: DustCar) -> Transform3D:
-	if Net.race["mode"] == "race" and Net.race["state"] != "idle":
+	if Modes.is_track(str(Net.race["mode"])) and Net.race["state"] != "idle":
 		var p := _my_progress()
 		var last: int = p % K
 		var a: Vector3 = _cp_pos[last]
@@ -2258,7 +2498,7 @@ func recover_transform(car: DustCar) -> Transform3D:
 
 
 func autopilot_steer(car: DustCar) -> Variant:
-	if Net.race["mode"] != "race" or Net.race["state"] != "racing":
+	if not Modes.is_track(str(Net.race["mode"])) or Net.race["state"] != "racing":
 		return null
 	var p := _my_progress()
 	var tgt: Vector3 = road_aim(car.global_position, p, 24.0 + car.speed_kmh * 0.3)
@@ -2817,13 +3057,13 @@ func _process(delta: float) -> void:
 		_grap_bar.value = _local_car.grapple_energy / _local_car.grap_max
 		_grap_bar.boosting = _local_car.winch_kind >= 0
 		_grap_bar.cooling = _local_car.grapple_cooldown
-		_local_car.locked = st == "countdown" or (Net.test_camhold and _ct_t < 99.0 and _ct_placed)
+		_local_car.locked = st == "countdown" or (st == "racing" and (rounds.retired or (Net.race.get("out", {}) as Dictionary).has(Net.my_id()))) or (Net.test_camhold and _ct_t < 99.0 and _ct_placed)
 		if _post != null and _post.visible:
 			(_post.material as ShaderMaterial).set_shader_parameter("speed", clampf(_local_car.speed_kmh / 110.0 + (0.22 if _local_car.boosting else 0.0), 0.0, 1.0))
 
-	Net.ui_open = _garage.visible or _pause.visible
+	Net.ui_open = _garage.visible or _pause.visible or photo.active
 	_update_music()
-	_hud_root.visible = not _garage.visible
+	_hud_root.visible = not _garage.visible and not photo.active
 	if _toast_time > 0.0:
 		_toast_time -= delta
 		if _toast_time <= 0.0:
@@ -2838,6 +3078,10 @@ func _process(delta: float) -> void:
 			_garage.visible = false
 		else:
 			_garage.open()
+	if Input.is_action_just_pressed("photo") and not photo.active and not _pause.visible and not _garage.visible and _local_car != null:
+		_bigmap.visible = false
+		photo.open(_local_car)
+	_update_spot_hint(delta)
 	if Net.is_host and Input.is_action_just_pressed("start_race") and not Net.ui_open:
 		Net.host_start_race()
 	if Input.is_action_just_pressed("map") and not Net.ui_open:
@@ -2885,25 +3129,33 @@ func _process(delta: float) -> void:
 	# race panel
 	var rt := ""
 	var show_bar := false
-	if mode == "race":
+	if Modes.has_round(mode) and mode != "race" and mode != "elim" and mode != "trial" and st == "idle":
+		var info := Modes.get_mode(mode)
+		rt = "%s\n%s" % [str(info["name"]).to_upper(), info["goal"]]
+		rt += "\nPress ENTER to start" if Net.is_host else "\nWaiting for the host to start..."
+	elif mode == "rush" or (Modes.has_round(mode) and not Modes.is_track(mode)):
+		if st == "countdown":
+			_countdown_tick(delta)
+			rt = str(Modes.get_mode(mode)["name"]).to_upper()
+		elif st == "racing":
+			_race_clock += delta
+			if mode == "rush":
+				_track_my_progress(_my_progress(), _total_cps())
+			if _local_car != null and is_instance_valid(_local_car):
+				rt = rounds.tick(delta, _local_car)
+				rounds.final_report()
+	elif Modes.is_track(mode):
 		if st == "idle":
-			rt = "RACE MODE  -  %d laps" % laps
-			rt += "\nPress ENTER to start the race" if Net.is_host else "\nWaiting for the host to start..."
+			var head := str(Modes.get_mode(mode)["name"]).to_upper()
+			rt = head if mode == "elim" else "%s  -  %d laps" % [head, laps]
+			rt += "\nPress ENTER to start" if Net.is_host else "\nWaiting for the host to start..."
 		elif st == "countdown":
-			_cd_elapsed += delta
-			var left := 4.0 - _cd_elapsed
-			_msg_label.text = str(int(ceil(left - 1.0))) if left > 1.0 else "GET READY"
-			_msg_time = 0.5
-			if _msg_label.text != _cd_last:
-				_cd_last = _msg_label.text
-				_pop_msg()
-				if _cd_last.is_valid_int():
-					_play("tick")
-			rt = "RACE STARTING"
+			_countdown_tick(delta)
+			rt = "GET SET"
 		elif st == "racing":
 			_race_clock += delta
 			var p := _my_progress()
-			var total: int = K * laps
+			var total: int = _total_cps()
 			var rank := _rank_list().find(my_id) + 1
 			if Net.race["finish"].has(my_id):
 				rt = "FINISHED  %s  -  waiting for others" % _fmt_time(float(Net.race["finish"][my_id]))
@@ -2920,6 +3172,8 @@ func _process(delta: float) -> void:
 				_race_bar.cp = p % K
 				_race_bar.cp_count = K
 				_race_bar.time_text = _fmt_time(_race_clock)
+				if mode != "race":
+					rt = rounds.tick(delta, _local_car)
 				_race_bar.best_text = ("BEST LAP  " + _fmt_time(_best_lap)) if _best_lap < INF else ""
 				show_bar = true
 		elif st == "done":
@@ -2943,7 +3197,7 @@ func _process(delta: float) -> void:
 	Prof.e("w.cables")
 	_t_anim += delta
 	if not _demo_hold:
-		_update_warnings(delta, mode == "race" and st == "racing", Net.race["finish"].has(my_id))
+		_update_warnings(delta, Modes.is_track(mode) and st == "racing", Net.race["finish"].has(my_id))
 		_update_perf(delta)
 	Prof.b("w.waypoints")
 	_update_waypoints()
@@ -2964,7 +3218,7 @@ func _update_music() -> void:
 		if not _local_car.is_physics_processing() or _local_car.global_transform.basis.y.y < 0.25:
 			it -= 0.12
 	var st: String = Net.race["state"]
-	if Net.race["mode"] == "race":
+	if Modes.has_round(str(Net.race["mode"])):
 		if st == "countdown":
 			it = 0.5
 		elif st == "racing":
@@ -2981,10 +3235,10 @@ func _pulse_beacons() -> void:
 func _update_nav() -> void:
 	var mode: String = Net.race["mode"]
 	var st: String = Net.race["state"]
-	var total: int = K * int(Net.race["laps"])
+	var total: int = _total_cps()
 	var p := _my_progress()
 	_nav.active = false
-	if _local_car != null and is_instance_valid(_local_car) and mode == "race" and (st == "racing" or st == "countdown") and p < total:
+	if _local_car != null and is_instance_valid(_local_car) and Modes.is_track(mode) and (st == "racing" or st == "countdown") and p < total:
 		var tgt: Vector3 = _cp_pos[(p + 1) % K]
 		var cam := get_viewport().get_camera_3d()
 		if cam != null:
@@ -3046,9 +3300,9 @@ func _physics_process(delta: float) -> void:
 					if Vector2(p.x - q.x, p.z - q.z).length() < 11.0:
 						Net.claim_beacon(i)
 						_show_msg("Beacon %d claimed!" % (i + 1), 2.5)
-		elif Net.race["state"] == "racing":
+		elif Net.race["state"] == "racing" and Modes.is_track(mode):
 			var p_i := _my_progress()
-			if p_i < K * int(Net.race["laps"]) and _claim_cd <= 0.0:
+			if p_i < _total_cps() and _claim_cd <= 0.0:
 				var tgt: Vector3 = _cp_pos[(p_i + 1) % K]
 				var q2 := _local_car.global_position
 				if Vector2(tgt.x - q2.x, tgt.z - q2.z).length() < 12.0 and absf(tgt.y - q2.y) < 14.0:
@@ -3070,16 +3324,16 @@ func _selftest(delta: float) -> void:
 			parts.append("%s%s[%s](%.1f,%.1f,%.1f fwdv=%.1f%s)" % [c.driver_name, "*" if c.is_local else "", c.def["name"], lp.x, lp.y, lp.z, c.global_transform.basis.z.dot(c.linear_velocity), " BOOST" if c.boosting else ""])
 		print("[%s t=%.0f] map=%d surf=%s mode=%s state=%s prog=%s fin=%s wins=%s winch=%s beacons=%d crown=%s | %s" % [Net.my_name, _selftest_t, Net.map_idx, str(Maps.SURF_NAMES[_local_car.surface_id]) if _local_car != null else "-", Net.race["mode"], Net.race["state"], str(Net.race["progress"]), str(Net.race["finish"]), str(Net.race["wins"]), str(Net.winches), Net.beacons.size(), str(Net.crown()) if str(Net.race["mode"]) == "crown" else "-", " ".join(parts)])
 	# host starts the race
-	if (Net.test_autorace or Net.test_teleport_race) and Net.is_host and Net.race["mode"] == "race" and Net.race["state"] == "idle":
+	if (Net.test_autorace or Net.test_teleport_race) and Net.is_host and Modes.has_round(str(Net.race["mode"])) and Net.race["state"] == "idle":
 		if (Net.players.size() >= 2 and _selftest_t > 3.0) or _selftest_t > 8.0:
 			Net.host_start_race()
 	# teleport bot: hop to the next checkpoint
-	if Net.test_teleport_race and Net.race["state"] == "racing" and _local_car != null:
+	if Net.test_teleport_race and Modes.is_track(str(Net.race["mode"])) and Net.race["state"] == "racing" and _local_car != null:
 		_tp_t += delta
 		if _tp_t > 0.7:
 			_tp_t = 0.0
 			var p := _my_progress()
-			if p < K * int(Net.race["laps"]):
+			if p < _total_cps() and not _local_car.locked:
 				var tgt: Vector3 = _cp_pos[(p + 1) % K]
 				_local_car.place(Transform3D(Basis.IDENTITY, tgt + Vector3(0, 2.5, 0)))
 	if Net.test_camtest and _local_car != null and _local_car.cam != null:

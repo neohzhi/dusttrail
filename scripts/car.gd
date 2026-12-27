@@ -1,4 +1,4 @@
-extends VehicleBody3D
+extends RigidBody3D
 ## 4x4 truck. The owner's PC simulates the physics; other PCs show a smoothed copy.
 
 const TruckDefs := preload("res://scripts/truck_defs.gd")
@@ -11,6 +11,7 @@ const Tracks := preload("res://scripts/tracks.gd")
 const UiTheme := preload("res://scripts/ui_theme.gd")
 const Fx := preload("res://scripts/fx.gd")
 const Prof := preload("res://scripts/prof.gd")
+const TruckPhysics := preload("res://scripts/truck_physics.gd")
 
 signal perfect_start
 signal landed(air_time: float, spin: float)   # after a real jump (local truck only); spin = radians rotated in the air
@@ -30,6 +31,7 @@ var force_reel: bool = false
 var world: Node = null
 var spawn_xform: Transform3D = Transform3D.IDENTITY
 var speed_kmh: float = 0.0
+var steering := 0.0                        # front wheel angle, rad (+ = left)
 var winch_kind: int = -1                   # -1 idle, 2 grapple out (flying or hooked)
 
 var cam: Camera3D
@@ -39,7 +41,8 @@ var _windscreen: Node3D
 var _cockpit: Node3D
 var _cluster: Label3D
 var _steer_mesh: Node3D
-var _wheels: Array = []
+var _needle_speed: Node3D
+var _needle_rev: Node3D
 var lights_on: bool = false
 var braking: bool = false
 var gear: int = 1
@@ -57,7 +60,6 @@ var _engine: Node
 var _sfx: AudioStreamPlayer3D
 var _thr_now := 0.0
 static var _dust_mesh: QuadMesh
-var _base_slip: float = 3.0
 var _last_seq: int = -1
 var _has_state := false
 var _t_pos := Vector3.ZERO
@@ -65,6 +67,7 @@ var _t_rot := Quaternion.IDENTITY
 var _t_vel := Vector3.ZERO
 var _since := 0.0
 var _net_tick := 0
+var _phys: TruckPhysics                    # only on the PC that simulates this truck
 var _air_t := 0.0
 var _tracks: Node3D
 var _paint: StandardMaterial3D
@@ -88,32 +91,18 @@ var boosting := false
 var _boost_idle := 0.0
 var _boost_fx: GPUParticles3D
 var _boost_snd_t := 0.0
-var _in_pitch := 0.0
-var _in_roll := 0.0
 var _air_rot := 0.0
 # --- career upgrades (local truck) + v3 mechanics
 var draft := 0.0                    # 0..1 slipstream strength, set by the world
 var _up_e := 1.0
-var _up_steer := 1.0
 var _boost_drain_k := 1.0
 var _boost_regen_k := 1.0
 var _hold_t := 0.0
 var _was_locked := false
 var _stuck_flip_t := 0.0
-var _rwd := false
-var _rear_k := 1.0
-var _steer_in := 0.0
-var _hb := false
-var _hb_t := 0.0
-var _drift_armed := false      # a drift only exists after the handbrake kicked it off; ordinary cornering never drifts
-var _disarm_t := 0.0
 var _drift_t := 0.0
-var _drift_grace := 0.0
 var drift_boost_flash := 0.0
 var drifting := false
-var _land_grace := 0.0
-var _land_hspeed := 0.0
-var _air_vel := Vector3.ZERO
 var _air_start := Vector3.ZERO
 var last_jump_dist := 0.0
 
@@ -137,13 +126,10 @@ func _ready() -> void:
 	if def.is_empty():
 		configure(1, 0)
 	mass = float(def["mass"])
-	center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
-	center_of_mass = Vector3(0, -0.5, 0)
 	can_sleep = false
 	continuous_cd = true
 	collision_layer = 2   # cars live on layer 2; terrain/props on layer 1 (the camera ray only sees layer 1)
 	collision_mask = 3
-	_base_slip = float(def["grip"])
 
 	var body: Vector3 = def["body"]
 	var cab: Vector3 = def["cab"]
@@ -169,10 +155,11 @@ func setup(id: int, p_name: String, xform: Transform3D) -> void:
 	spawn_xform = xform
 	global_transform = xform
 	is_local = (id == Net.my_id()) and id >= 0
+	var upgrades := {}
 	if is_local:
 		_up_e = Profile.engine_mult(truck_idx)
-		_base_slip = float(def["grip"]) * Profile.grip_mult(truck_idx)
-		_up_steer = 1.0 + 0.03 * float(Profile.susp_level(truck_idx))
+		var susp := float(Profile.susp_level(truck_idx))
+		upgrades = {"grip": Profile.grip_mult(truck_idx), "susp": 1.0 + 0.04 * susp, "steer": 1.0 + 0.03 * susp}
 		_boost_drain_k = 1.0 - 0.07 * float(Profile.nitro_level(truck_idx))
 		_boost_regen_k = 1.0 + 0.14 * float(Profile.nitro_level(truck_idx))
 		var wl := float(Profile.winch_level(truck_idx))
@@ -190,11 +177,11 @@ func setup(id: int, p_name: String, xform: Transform3D) -> void:
 	var wx: float = def["wx"]
 	var wz: float = def["wz"]
 	if is_local or is_bot:
-		_rwd = int(def["style"]) <= 1        # Scout and Ranger are rear-drive (tail-happy); Hauler and Crawler stay four-wheel drive
-		_add_wheel(-wx, wz, true)
-		_add_wheel(wx, wz, true)
-		_add_wheel(-wx, -wz, false)
-		_add_wheel(wx, -wz, false)
+		_phys = TruckPhysics.new()
+		_phys.setup(self, world, def, upgrades)
+		_phys.air_control = not is_bot
+		for w: Node3D in _phys.wheels:
+			w.add_child(TruckDefs.wheel_visual(def, _look_mats))
 	else:
 		_add_vis_wheel(-wx, wz, true)
 		_add_vis_wheel(wx, wz, true)
@@ -236,27 +223,6 @@ func setup(id: int, p_name: String, xform: Transform3D) -> void:
 		tag.no_depth_test = true
 		add_child(tag)
 		_tag = tag
-
-
-func _add_wheel(x: float, z: float, steer: bool) -> void:
-	var wr: float = def["wr"]
-	var w := VehicleWheel3D.new()
-	w.position = Vector3(x, TruckDefs.mount_y(def), z)
-	w.use_as_traction = (not steer) or not _rwd
-	w.use_as_steering = steer
-	w.wheel_radius = wr
-	w.wheel_rest_length = wr * 0.94
-	w.suspension_travel = float(def["travel"])
-	w.suspension_stiffness = float(def["stiff"]) * (1.0 + 0.04 * float(Profile.susp_level(truck_idx)))
-	w.suspension_max_force = float(def["mass"]) * 13.0
-	var sk := sqrt(float(def["stiff"]) * (1.0 + 0.04 * float(Profile.susp_level(truck_idx))))
-	w.damping_compression = 0.26 * 2.0 * sk     # critically-damped-ish: the old 3.8 rebound made trucks pogo over bumps
-	w.damping_relaxation = 0.48 * 2.0 * sk
-	w.wheel_friction_slip = float(def["grip"])
-	w.wheel_roll_influence = 0.08
-	w.add_child(TruckDefs.wheel_visual(def, _look_mats))
-	add_child(w)
-	_wheels.append(w)
 
 
 func _add_vis_wheel(x: float, z: float, front: bool) -> void:
@@ -502,26 +468,7 @@ func _update_gearbox(thr: float, fwd_speed: float, top_speed: float) -> void:
 	rpm = lerpf(rpm, clampf(target, 0.18, 1.0), 0.25)
 
 
-func _cmat(col: Color, rough: float, metal: float = 0.0) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = col
-	m.roughness = rough
-	m.metallic = metal
-	return m
-
-
-func _cp(parent: Node3D, mesh: Mesh, mat: Material, pos: Vector3, rot_deg: Vector3 = Vector3.ZERO) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	mi.mesh = mesh
-	mi.material_override = mat
-	mi.position = pos
-	mi.rotation_degrees = rot_deg
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	parent.add_child(mi)
-	return mi
-
-
-## Interior: dashboard with a live digital cluster, steering wheel, seats, pillars, mirror, door cards, headliner.
+## Live parts of the modelled interior: the digital speed readout, a turning wheel and sweeping gauge needles.
 func _build_cockpit() -> void:
 	_cockpit = Node3D.new()
 	_cockpit.visible = false
@@ -530,84 +477,48 @@ func _build_cockpit() -> void:
 	if L.is_empty():
 		return
 	var ys: float = L["ys"]
-	var roof: float = L["roof_y"]
 	var z1: float = L["zc1"]
-	var z0: float = L["zc0"]
-	var cwb: float = L["cwb"]
-	var cwt: float = L["cwt"]
-	var TM := preload("res://scripts/truck_model.gd")
-	var plastic := _cmat(Color(0.07, 0.07, 0.08), 0.8)
-	var leather := _cmat(Color(0.13, 0.10, 0.09), 0.65)
-	var trim := _cmat(Color(0.35, 0.36, 0.40), 0.3, 0.9)
-	var accent := _cmat(Color(0.85, 0.3, 0.1), 0.6)
 	var cx := -0.36                                  # driver sits on the right-hand side (+X is the truck's left)
-	# dashboard: rounded slab, hooded binnacle, centre stack
-	_cp(_cockpit, TM.cbox(Vector3(cwb * 1.9, 0.30, 0.52), 0.09), plastic, Vector3(0, ys + 0.13, z1 - 0.30))
-	_cp(_cockpit, TM.cbox(Vector3(cwb * 1.9, 0.05, 0.42), 0.02), leather, Vector3(0, ys + 0.30, z1 - 0.33))
-	_cp(_cockpit, TM.cbox(Vector3(0.62, 0.20, 0.26), 0.06), plastic, Vector3(cx, ys + 0.36, z1 - 0.30), Vector3(-14, 0, 0))
-	var screen := _cp(_cockpit, TM.cbox(Vector3(0.52, 0.12, 0.012), 0.01), _cmat(Color(0.02, 0.03, 0.04), 0.2), Vector3(cx, ys + 0.34, z1 - 0.435), Vector3(-14, 180, 0))
-	_cp(_cockpit, TM.cbox(Vector3(0.30, 0.34, 0.14), 0.05), plastic, Vector3(0.0, ys + 0.14, z1 - 0.42))
-	_cp(_cockpit, TM.cbox(Vector3(0.22, 0.10, 0.01), 0.01), TM._emit(Color(0.2, 0.7, 1.0), 1.2), Vector3(0.0, ys + 0.20, z1 - 0.495), Vector3(0, 180, 0))
-	for i in 3:
-		_cp(_cockpit, TM.cbox(Vector3(0.05, 0.05, 0.02), 0.01), trim, Vector3(-0.08 + i * 0.08, ys + 0.09, z1 - 0.495), Vector3(0, 180, 0))
-	# live cluster text
 	_cluster = Label3D.new()
 	_cluster.font = UiTheme.display_font()
 	_cluster.font_size = 96
-	_cluster.pixel_size = 0.0014
+	_cluster.pixel_size = 0.0007
 	_cluster.modulate = Color(1.0, 0.9, 0.7)
 	_cluster.outline_size = 0
 	_cluster.position = Vector3(cx, ys + 0.345, z1 - 0.442)
-	_cluster.rotation_degrees = Vector3(-14, 180, 0)
+	_cluster.rotation_degrees = Vector3(0, 180, 0)
 	_cluster.text = "0"
 	_cockpit.add_child(_cluster)
-	# steering wheel on a column
-	var pivot := Node3D.new()
-	pivot.position = Vector3(cx, ys + 0.33, z1 - 0.62)
-	pivot.rotation_degrees = Vector3(-68, 0, 0)
-	_cockpit.add_child(pivot)
-	_steer_mesh = MeshInstance3D.new()
-	var tm := TorusMesh.new()
-	tm.inner_radius = 0.135
-	tm.outer_radius = 0.178
-	tm.rings = 28
-	tm.ring_segments = 10
-	(_steer_mesh as MeshInstance3D).mesh = tm
-	(_steer_mesh as MeshInstance3D).material_override = leather
-	pivot.add_child(_steer_mesh)
-	for ang in [0.0, 120.0, 240.0]:
-		var spoke := MeshInstance3D.new()
-		var sm := BoxMesh.new()
-		sm.size = Vector3(0.16, 0.022, 0.04)
-		spoke.mesh = sm
-		spoke.material_override = trim
-		spoke.position = Vector3(cos(deg_to_rad(ang)) * 0.075, 0, sin(deg_to_rad(ang)) * 0.075)
-		spoke.rotation.y = -deg_to_rad(ang)
-		_steer_mesh.add_child(spoke)
-	_cp(_steer_mesh, CylinderMesh.new(), accent, Vector3.ZERO).scale = Vector3(0.05, 0.03, 0.05)
-	_cp(_cockpit, TM.cbox(Vector3(0.10, 0.10, 0.34), 0.03), plastic, Vector3(cx, ys + 0.20, z1 - 0.76))
-	# seats and console
-	for sx: float in [cx, -cx]:
-		_cp(_cockpit, TM.cbox(Vector3(0.50, 0.14, 0.52), 0.06), leather, Vector3(sx, ys - 0.14, z1 - 1.12))
-		_cp(_cockpit, TM.cbox(Vector3(0.48, 0.62, 0.12), 0.06), leather, Vector3(sx, ys + 0.18, z1 - 1.40), Vector3(-9, 0, 0))
-		_cp(_cockpit, TM.cbox(Vector3(0.22, 0.18, 0.09), 0.04), leather, Vector3(sx, ys + 0.60, z1 - 1.44), Vector3(-9, 0, 0))
-	_cp(_cockpit, TM.cbox(Vector3(0.22, 0.20, 0.8), 0.05), plastic, Vector3(0, ys - 0.08, z1 - 0.95))
-	_cp(_cockpit, TM.cbox(Vector3(0.05, 0.22, 0.05), 0.02), trim, Vector3(0.0, ys + 0.1, z1 - 0.78), Vector3(25, 0, 0))   # shifter
-	# A-pillars, headliner, door cards
-	for sx: float in [-1.0, 1.0]:
-		var p0 := Vector3(sx * cwb * 0.96, ys + 0.08, z1 - 0.04)
-		var p1 := Vector3(sx * cwt * 0.93, roof - 0.04, z1 - (z1 - z0) * 0.30)
-		var mid := (p0 + p1) * 0.5
-		var dv := p1 - p0
-		var pillar := _cp(_cockpit, TM.cbox(Vector3(0.09, dv.length(), 0.09), 0.03), plastic, mid)
-		pillar.basis = Basis.looking_at(dv.normalized(), Vector3.UP) * Basis(Vector3.RIGHT, PI * 0.5)
-		_cp(_cockpit, TM.cbox(Vector3(0.05, 0.42, z1 - z0 - 0.5), 0.02), plastic, Vector3(sx * (cwb - 0.03), ys + 0.02, (z0 + z1) * 0.5 - 0.1))
-		_cp(_cockpit, TM.cbox(Vector3(0.04, 0.10, 0.34), 0.02), accent, Vector3(sx * (cwb - 0.06), ys + 0.10, z1 - 1.05))
-	_cp(_cockpit, TM.cbox(Vector3(cwt * 1.8, 0.05, z1 - z0 - 0.45), 0.02), _cmat(Color(0.16, 0.16, 0.17), 0.9), Vector3(0, roof - 0.05, (z0 + z1) * 0.5 - 0.1))
-	# rear-view mirror
-	_cp(_cockpit, TM.cbox(Vector3(0.22, 0.065, 0.035), 0.015), plastic, Vector3(0, roof - 0.17, z1 - 0.55))
-	_cp(_cockpit, TM.cbox(Vector3(0.025, 0.12, 0.025), 0.005), trim, Vector3(0, roof - 0.12, z1 - 0.52))
-	_cp(_cockpit, TM.cbox(Vector3(0.2, 0.045, 0.005), 0.004), _cmat(Color(0.25, 0.3, 0.36), 0.05, 1.0), Vector3(0, roof - 0.17, z1 - 0.572))
+	var interior := _body_vis.get_node_or_null("Cockpit")
+	if interior == null:
+		return
+	_needle_speed = interior.find_child("NeedleSpeed*", true, false) as Node3D
+	_needle_rev = interior.find_child("NeedleRev*", true, false) as Node3D
+	var sw := interior.find_child("SteeringWheel*", true, false) as Node3D
+	if sw != null:
+		var pivot := Node3D.new()
+		pivot.position = Vector3(cx, ys + 0.31, z1 - 0.61)
+		pivot.rotation_degrees = Vector3(-68, 0, 0)
+		interior.add_child(pivot)
+		sw.get_parent().remove_child(sw)
+		sw.owner = null
+		sw.transform = Transform3D.IDENTITY
+		pivot.add_child(sw)
+		_steer_mesh = sw
+
+
+func _update_cockpit() -> void:
+	if _steer_mesh != null:
+		_steer_mesh.rotation.y = -steering * 3.0
+	var k := clampf(absf(speed_kmh) / 150.0, 0.0, 1.0)
+	if _needle_speed != null:
+		_needle_speed.rotation.z = lerpf(-2.35, 2.35, k)
+	if _needle_rev != null:
+		# revs climb through each of five imaginary gears
+		var rev := 0.12 + 0.8 * fposmod(k * 4.999, 1.0) if k > 0.01 else 0.08
+		_needle_rev.rotation.z = lerpf(-2.35, 2.35, rev)
+	if _cockpit != null and _cockpit.visible:
+		_cluster.text = str(int(speed_kmh))
 
 
 func layout() -> Dictionary:
@@ -626,16 +537,8 @@ func set_cockpit_view(on: bool) -> void:
 
 
 func _surface_step() -> void:
-	if world == null or not world.has_method("grip_at"):
-		return
-	for w in _wheels:
-		var wh: VehicleWheel3D = w
-		wh.wheel_friction_slip = _base_slip * float(world.grip_at(wh.global_position)) * (_rear_k if wh.position.z < 0.0 else 1.0)
-	surface_id = int(world.surface_at(global_position.x, global_position.z))
-	var wl: float = world.water_level
-	if global_position.y < wl + 0.35:
-		var depth := clampf((wl + 0.35 - global_position.y) / 1.2, 0.0, 1.0)
-		apply_central_force(-linear_velocity * mass * (0.9 + depth * 2.2))
+	if world != null and world.has_method("surface_at"):
+		surface_id = int(world.surface_at(global_position.x, global_position.z))
 
 
 func hook_point() -> Vector3:
@@ -649,10 +552,14 @@ func _physics_process(delta: float) -> void:
 		return
 	speed_kmh = linear_velocity.length() * 3.6
 	if is_local or is_bot:
+		# a physics blow-up (deep overlap, extreme impact) must never leave the truck lost
+		if not (global_position.is_finite() and linear_velocity.is_finite() and angular_velocity.is_finite()):
+			respawn()
+			return
 		Prof.b("c.drive")
 		_drive(delta)
 		Prof.e("c.drive")
-		_stability(delta)
+		_recover_step(delta)
 		Prof.b("c.surface_step")
 		_surface_step()
 		Prof.e("c.surface_step")
@@ -675,15 +582,9 @@ func _physics_process(delta: float) -> void:
 		_engine.boosting = boosting
 		_engine.airborne = _air_t > 0.25
 		_prev_vel = linear_velocity
-		var any_contact := false
-		for w in _wheels:
-			if (w as VehicleWheel3D).is_in_contact():
-				any_contact = true
+		var any_contact := _phys.contacts > 0
 		# air time: only counts while the truck is the right way up (a flipped truck is not "flying")
 		if any_contact or global_transform.basis.y.y < 0.25:
-			if _air_t >= 0.5 and any_contact:
-				_land_grace = 0.55
-				_land_hspeed = Vector2(_air_vel.x, _air_vel.z).length()
 			if _air_t >= 0.9 and any_contact:
 				last_jump_dist = Vector2(global_position.x - _air_start.x, global_position.z - _air_start.z).length()
 				var spun := _air_rot
@@ -695,13 +596,7 @@ func _physics_process(delta: float) -> void:
 			if _air_t <= 0.0:
 				_air_start = global_position
 			_air_t += delta
-			_air_vel = linear_velocity
 			_air_rot += angular_velocity.length() * delta
-			if _air_t > 0.3 and not Net.ui_open:
-				# air control: nose up/down with throttle/brake, roll with steering (capped, so it can never spin out of control)
-				angular_velocity += (global_transform.basis.x * _in_pitch + global_transform.basis.z * _in_roll) * 2.6 * delta
-				if angular_velocity.length() > 3.2:
-					angular_velocity = angular_velocity.normalized() * 3.2
 		var slip_v := absf(global_transform.basis.x.dot(linear_velocity))
 		Prof.b("c.dust")
 		_update_dust(linear_velocity.length(), surface_id, any_contact, slip_v)
@@ -753,9 +648,7 @@ func _drive(delta: float) -> void:
 	elif Input.is_action_just_pressed("reset_car"):
 		respawn_here()
 	if not is_bot and Input.is_action_just_pressed("recover") and world != null and world.has_method("recover_transform"):
-		global_transform = world.recover_transform(self)
-		linear_velocity = Vector3.ZERO
-		angular_velocity = Vector3.ZERO
+		place(world.recover_transform(self))
 		_winch_release()
 
 	if Input.is_action_just_pressed("horn") and not Net.ui_open and not is_bot:
@@ -764,17 +657,14 @@ func _drive(delta: float) -> void:
 	if Input.is_action_just_pressed("headlights") and not Net.ui_open and not is_bot:
 		set_lights(not lights_on)
 
-	var fwd := global_transform.basis.z
-	var fwd_speed: float = fwd.dot(linear_velocity)
+	var fwd_speed: float = global_transform.basis.z.dot(linear_velocity)
 	var top_speed: float = float(def["top_low"]) if low_range else float(def["top_high"])
 	var force: float = float(def["engine"]) * (float(def["low_mult"]) if low_range else 1.0)
-	force *= _up_e
+	force *= _up_e * 4.0                        # "engine" is per wheel
 	top_speed *= 1.0 + (_up_e - 1.0) * 0.6
 	if draft > 0.0:
 		force *= 1.0 + 0.2 * draft
 		top_speed *= 1.0 + 0.07 * draft
-	_in_pitch = clampf(thr - brk, -1.0, 1.0)
-	_in_roll = steer_in
 	# boost: more push and a higher speed cap while the meter lasts; never while winching, locked or in a menu
 	var want_boost: bool = (bot_boost if is_bot else (Input.is_action_pressed("boost") and not Net.ui_open)) and not locked and thr > 0.1 and boost_energy > 0.5
 	if want_boost and not boosting and _boost_snd_t <= 0.0 and world != null and boost_energy > 8.0:
@@ -786,47 +676,13 @@ func _drive(delta: float) -> void:
 		boost_energy = maxf(0.0, boost_energy - BOOST_DRAIN * _boost_drain_k * delta)
 		_boost_idle = 0.0
 		top_speed *= 1.22
-		force *= 1.55
 	else:
 		_boost_idle += delta
 		if _boost_idle > 1.2:
 			boost_energy = minf(BOOST_MAX, boost_energy + BOOST_REGEN * _boost_regen_k * delta)
-	var taper: float = clampf(1.0 - absf(fwd_speed) / top_speed, 0.0, 1.0)
 
-	var br := 0.0
-	var eng := 0.0
-	if thr > 0.01:
-		eng = force * thr * taper
-	if brk > 0.01:
-		if fwd_speed > 1.5:
-			br = brk * 40.0
-		else:
-			eng = -force * 0.55 * brk * clampf(1.0 - absf(fwd_speed) / 8.0, 0.0, 1.0)
-	if thr < 0.01 and brk < 0.01:
-		br = 3.0
-	_hb = not is_bot and Input.is_action_pressed("handbrake") and not Net.ui_open
-	var spd0 := linear_velocity.length()
-	var lat0 := global_transform.basis.x.dot(linear_velocity)
-	if _hb:
-		if spd0 < 9.0:
-			br = 60.0                # slow: a real handbrake that stops the truck
-			eng = 0.0
-		else:
-			br = 6.0                 # fast: the rear tyres let go instead (see _rear_k) and a drift can start
-			if fwd_speed > 2.0:
-				_drift_armed = true
-	if _drift_armed and not _hb and absf(lat0) < 1.3:
-		_disarm_t += delta           # the slide is over: back to normal grip handling
-		if _disarm_t > 0.4:
-			_drift_armed = false
-	else:
-		_disarm_t = 0.0
-	if winch_kind >= 0 and thr < 0.01 and brk < 0.01:
-		br = 0.0
+	var hand := not is_bot and not Net.ui_open and Input.is_action_pressed("handbrake")
 	if locked:
-		eng = 0.0
-		br = 60.0
-		steer_in = 0.0
 		_hold_t = _hold_t + delta if thr > 0.8 else 0.0
 		_was_locked = true
 	elif _was_locked:
@@ -837,99 +693,36 @@ func _drive(delta: float) -> void:
 			linear_velocity += global_transform.basis.z * 6.0
 			perfect_start.emit()
 		_hold_t = 0.0
-	engine_force = eng * (2.0 if _rwd else 1.0)
-	brake = br
+
+	_phys.throttle = thr
+	_phys.brake = brk
+	_phys.steer = steer_in
+	_phys.handbrake = hand
+	_phys.locked = locked
+	_phys.winching = winch_kind >= 0
+	_phys.low_range = low_range
+	_phys.drive_force = force
+	_phys.boosting = boosting
+	_phys.top_speed = top_speed
+	_phys.step(delta)
+	steering = _phys.steer_angle
+
 	_thr_now = thr
-	set_braking(brk > 0.05 and fwd_speed > 0.5 or (not is_bot and Input.is_action_pressed("handbrake")))
+	set_braking(brk > 0.05 and fwd_speed > 0.5 or hand)
 	_update_gearbox(thr, fwd_speed, top_speed)
-
-	_steer_in = steer_in
-	var limit: float = float(def["max_steer"]) * _up_steer * clampf(1.0 - absf(fwd_speed) / 55.0, 0.35, 1.0)
-	var target := -steer_in * limit
-	var spd := linear_velocity.length()
-	# automatic counter-steer: the wheels follow the direction the truck is actually sliding, so drifts are catchable
-	if spd > 7.0 and fwd_speed > 2.0 and not locked:
-		var lat := global_transform.basis.x.dot(linear_velocity)
-		var slip_ang := atan2(lat, fwd_speed)
-		if _drift_armed:
-			target = clampf(target + clampf(slip_ang * 1.7, -limit, limit) * 0.9, -limit * 1.4, limit * 1.4)
-		elif absf(slip_ang) > 0.4:
-			target = clampf(target + clampf(slip_ang * 1.2, -limit, limit) * 0.5, -limit * 1.2, limit * 1.2)     # only catches a real spin-out
-	var rate := lerpf(5.2, 2.4, clampf(spd / 30.0, 0.0, 1.0))
-	steering = move_toward(steering, target, delta * rate)
-	# rear grip: handbrake lets the tail go; hard throttle plus lock gives a controllable power-slide on the rear-drive trucks
-	var want_k := 1.0
-	if _hb and spd >= 9.0:
-		_hb_t += delta
-		want_k = lerpf(0.55, 0.80, clampf((_hb_t - 0.45) / 0.6, 0.0, 1.0))      # a tap kicks the tail out, holding it lets grip creep back
-	elif _drift_armed and _rwd and thr > 0.7 and absf(steer_in) > 0.5 and spd > 6.0:
-		want_k = 0.78
-	if not _hb:
-		_hb_t = 0.0
-	_rear_k = move_toward(_rear_k, want_k, delta * (9.0 if want_k < _rear_k else 3.0))
+	_drift_reward(delta)
 
 
-## While airborne near the ground: level the truck out to the slope and cushion a hard drop (no more nose-dives).
-func _landing_assist(delta: float) -> void:
-	var space := get_world_3d().direct_space_state
-	var q := PhysicsRayQueryParameters3D.create(global_position, global_position + Vector3.DOWN * 9.0, 1)
-	q.exclude = [get_rid()]
-	var hit := space.intersect_ray(q)
-	if hit.is_empty():
-		return
-	var h: float = global_position.y - (hit["position"] as Vector3).y
-	var n: Vector3 = hit["normal"]
-	var near := clampf(1.0 - (h - 1.0) / 8.0, 0.0, 1.0)
-	var up := global_transform.basis.y
-	var axis := up.cross(n)
-	apply_torque((axis * 7.0 - angular_velocity * 1.6) * mass * near * 0.9)
-	if linear_velocity.y < -7.0 and h < 3.5:
-		apply_central_force(Vector3.UP * mass * clampf((-linear_velocity.y - 6.0) * 3.4, 0.0, 30.0))
-
-
-## Driving aids: speed-dependent downforce, anti-roll torque, and a calm auto-recovery for trucks stuck on their roof.
-func _stability(delta: float) -> void:
-	var up := global_transform.basis.y
-	var fwd := global_transform.basis.z
-	var contact := 0
-	for w in _wheels:
-		if (w as VehicleWheel3D).is_in_contact():
-			contact += 1
-	var v := linear_velocity.length()
-	if contact >= 2 and up.y > 0.35:
-		apply_central_force(-up * mass * clampf(v * v / 900.0, 0.0, 1.0) * 9.0)           # pushes the tyres into the ground at speed
-		var roll := global_transform.basis.x.y                                              # >0 leaning right
-		var wr := angular_velocity.dot(fwd)
-		apply_torque(fwd * (roll * 5.5 - wr * 0.9) * mass * clampf(0.35 + v / 12.0, 0.0, 1.0) * float(def["wx"]) * 0.8)
-	elif contact == 0 and _air_t > 0.25:
-		_landing_assist(delta)
-	# drifting: help the nose into the turn, calm runaway spins, and pay nitro for holding a long slide
-	var lat_v := global_transform.basis.x.dot(linear_velocity)
-	var slide := _drift_armed and contact >= 1 and v > 8.0 and absf(lat_v) > 2.4 and up.y > 0.6
-	_drift_grace = 0.3 if slide else maxf(0.0, _drift_grace - delta)
-	drifting = slide or _drift_grace > 0.0
+## Drifting pays nitro, and a long held slide earns a kick on the way out.
+func _drift_reward(delta: float) -> void:
+	drifting = _phys.drifting
 	if drifting:
 		_drift_t += delta
-		var vdir := linear_velocity.normalized()
-		var slip := atan2(lat_v, maxf(global_transform.basis.z.dot(linear_velocity), 0.5))
-		# steer-in: the nose follows the stick; slip limiter: never let the tail swing past ~35 degrees (no more 360 spins)
-		var into := 1.0
-		if signf(slip) == signf(_steer_in):
-			into = clampf(1.0 - (absf(slip) - 0.30) / 0.30, 0.0, 1.0)      # stop turning the nose further once the slide is deep
-		var tq := -_steer_in * mass * 2.6 * into - angular_velocity.y * mass * 1.1
-		var over := absf(slip) - 0.50
-		if over > 0.0:
-			tq += signf(slip) * over * mass * 34.0
-		apply_torque(Vector3.UP * tq)
-		if absf(angular_velocity.y) > 2.3:
-			angular_velocity.y = clampf(angular_velocity.y, -2.3, 2.3)
-		# a good drift keeps its speed: give back what the sliding tyres scrub off
-		apply_central_force(vdir * mass * clampf(absf(lat_v) * 1.3 + 2.0, 0.0, 15.0))
 		boost_energy = minf(BOOST_MAX, boost_energy + 8.0 * delta)
 	else:
-		if _drift_t > 0.9 and contact >= 2 and v > 8.0:
+		if _drift_t > 0.9 and _phys.contacts >= 2 and linear_velocity.length() > 8.0:
 			var kick := clampf(_drift_t * 1.8, 2.0, 8.5)
-			apply_central_impulse(global_transform.basis.z * mass * kick)
+			apply_central_impulse(Vector3(linear_velocity.x, 0.0, linear_velocity.z).normalized() * mass * kick)
 			drift_boost_flash = 1.0
 			if is_local and world != null:
 				world.toast("DRIFT BOOST  +%d km/h" % int(kick * 3.6))
@@ -937,26 +730,16 @@ func _stability(delta: float) -> void:
 					cam.shake(0.3)
 		_drift_t = 0.0
 	drift_boost_flash = maxf(0.0, drift_boost_flash - delta * 2.0)
-	# after a jump the horizontal speed is carried through the touchdown instead of being eaten by the suspension
-	if _land_grace > 0.0:
-		_land_grace -= delta
-		var hv := Vector3(linear_velocity.x, 0.0, linear_velocity.z)
-		var want := _land_hspeed * 0.93
-		if contact >= 1 and hv.length() < want and hv.length() > 0.5:
-			var nv := hv.normalized() * lerpf(hv.length(), want, 0.5)
-			linear_velocity.x = nv.x
-			linear_velocity.z = nv.z
-		if linear_velocity.y < -2.0 and contact >= 1:
-			linear_velocity.y *= 0.55
-	# roof-flip recovery
-	if up.y < 0.15 and v < 2.5 and not Net.ui_open:
+
+
+## Rights a truck left stranded on its side or roof.
+func _recover_step(delta: float) -> void:
+	var up_y := global_transform.basis.y.y
+	var stranded := up_y < 0.15 or (up_y < 0.35 and _phys.contacts <= 1)
+	if stranded and linear_velocity.length() < 2.5 and not Net.ui_open:
 		_stuck_flip_t += delta
 		if _stuck_flip_t > 2.6:
-			_stuck_flip_t = 0.0
-			var p := global_position + Vector3(0, 1.6, 0)
-			global_transform = Transform3D(Basis(Vector3.UP, global_transform.basis.get_euler().y), p)
-			linear_velocity = Vector3.ZERO
-			angular_velocity = Vector3.ZERO
+			place(_upright_transform(1.6))
 	else:
 		_stuck_flip_t = 0.0
 
@@ -1081,15 +864,28 @@ func get_velocity() -> Vector3:
 func place(xform: Transform3D) -> void:
 	_prev_vel = Vector3.ZERO
 	_air_t = 0.0
+	_air_rot = 0.0
+	_drift_t = 0.0
+	_stuck_flip_t = 0.0
+	drifting = false
 	global_transform = xform
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
 	steering = 0.0
+	if _phys != null:
+		_phys.reset()
+
+
+## Upright above the current spot, keeping the compass heading even from a side, roof or nose landing.
+func _upright_transform(lift: float) -> Transform3D:
+	var f := global_transform.basis.z
+	if Vector2(f.x, f.z).length() < 0.3:        # nose straight up or down: the roof gives the heading
+		f = global_transform.basis.y * (-1.0 if f.y > 0.0 else 1.0)
+	return Transform3D(Basis(Vector3.UP, atan2(f.x, f.z)), global_position + Vector3(0, lift, 0))
 
 
 func respawn_here() -> void:
-	var yaw := global_transform.basis.get_euler().y
-	place(Transform3D(Basis(Vector3.UP, yaw), global_position + Vector3(0, 2.0, 0)))
+	place(_upright_transform(2.0))
 
 
 func respawn() -> void:
@@ -1151,7 +947,4 @@ func _remote_step(delta: float) -> void:
 
 
 func _process(_delta: float) -> void:
-	if _steer_mesh != null and _cockpit != null and _cockpit.visible:
-		_steer_mesh.rotation.y = -steering * 3.0
-		if _cluster != null:
-			_cluster.text = str(int(speed_kmh))
+	_update_cockpit()

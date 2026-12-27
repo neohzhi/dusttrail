@@ -4,6 +4,8 @@ extends RefCounted
 ## B = tone variation, A = 1 for the main surface / 0 for bark.
 
 const DIR := "res://models/"
+const GfxTex := preload("res://scripts/gfx_tex.gd")
+static var rim_color := Color(0.6, 0.7, 0.9)    # set per map by the world: sky light catching silhouettes
 static var _scenes: Dictionary = {}
 static var _meshes: Dictionary = {}
 static var _prop_shader: Shader
@@ -69,6 +71,9 @@ static func prop_material(lo: Color, hi: Color, top: Color, alt: Color, top_amt:
 	var m := ShaderMaterial.new()
 	m.shader = _leaf_shader if leaf else _prop_shader
 	m.set_shader_parameter("col_alt2", alt2)
+	m.set_shader_parameter("normal_tex", GfxTex.normal_map())
+	m.set_shader_parameter("mask_tex", GfxTex.mask())
+	m.set_shader_parameter("rim_col", rim_color)
 	m.set_shader_parameter("col_flower", top)
 	m.set_shader_parameter("translucency", 0.35 if leaf else 0.0)
 	m.set_shader_parameter("col_lo", lo)

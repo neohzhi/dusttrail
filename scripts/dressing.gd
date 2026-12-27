@@ -3,6 +3,7 @@ extends RefCounted
 ## the trackside furniture (chevron boards, barriers, tyre stacks, flags, cones). Everything is placed deterministically
 ## from the shared world seed so every player sees the same world.
 
+const Solid := preload("res://scripts/solid.gd")
 const Assets := preload("res://scripts/assets.gd")
 
 
@@ -119,34 +120,6 @@ static func _place(parent: Node3D, mi: Node3D, pos: Vector3, yaw: float, scale: 
 	return mi
 
 
-static func _box_body(parent: Node3D, pos: Vector3, yaw: float, size: Vector3, off: Vector3) -> StaticBody3D:
-	var b := StaticBody3D.new()
-	var cs := CollisionShape3D.new()
-	var sh := BoxShape3D.new()
-	sh.size = size
-	cs.shape = sh
-	cs.position = off
-	b.add_child(cs)
-	b.position = pos
-	b.rotation.y = yaw
-	parent.add_child(b)
-	return b
-
-
-static func _cyl_body(parent: Node3D, pos: Vector3, r: float, h: float) -> StaticBody3D:
-	var b := StaticBody3D.new()
-	var cs := CollisionShape3D.new()
-	var sh := CylinderShape3D.new()
-	sh.radius = r
-	sh.height = h
-	cs.shape = sh
-	cs.position.y = h * 0.5
-	b.add_child(cs)
-	b.position = pos
-	parent.add_child(b)
-	return b
-
-
 ## Everything that only exists in race mode: start area, chevrons, barriers, flags, tyres. `world` is world.gd.
 static func race_dressing(world: Node3D, parent: Node3D, half_w: float) -> void:
 	if Assets.scene("trackside") == null:
@@ -187,7 +160,8 @@ static func race_dressing(world: Node3D, parent: Node3D, half_w: float) -> void:
 			skirt.position = Vector3(at.x, gmin, at.z) + off
 			skirt.rotation.y = yaw
 			parent.add_child(skirt)
-			_box_body(parent, Vector3(at.x, gmin, at.z), yaw, Vector3(14, 5, 5.2), Vector3(0, 2.4, -2.2))
+			Solid.node_body(parent, gs, "Grandstand")
+			Solid.mesh_body(parent, bm, skirt.transform, "Grandstand")
 		else:
 			var tt := Assets.part("start_area", "PitTent")
 			_place(parent, tt, Vector3(at.x, gmin, at.z), yaw)
@@ -200,17 +174,18 @@ static func race_dressing(world: Node3D, parent: Node3D, half_w: float) -> void:
 			skirt2.material_override = sm2
 			skirt2.position = Vector3(at.x, gmin - 1.95, at.z)
 			parent.add_child(skirt2)
+			Solid.node_body(parent, tt, "Pit tent")
 		# light towers flanking the start line
 		for k in 2:
 			var lt: Vector3 = p0 + right * side * (road_half + 4.5) + d * (-14.0 + k * 34.0)
 			var lm := Assets.part("trackside", "LightTower")
 			_place(parent, lm, Vector3(lt.x, world.height_at(lt.x, lt.z), lt.z), yaw)
-			_cyl_body(parent, Vector3(lt.x, world.height_at(lt.x, lt.z), lt.z), 0.5, 7.0)
+			Solid.node_body(parent, lm, "Light tower")
 	# billboard facing the starting grid
 	var bb: Vector3 = p0 + d * 62.0 + right * (road_half + 9.0)
 	var bbm := Assets.part("trackside", "Billboard")
 	_place(parent, bbm, Vector3(bb.x, world.height_at(bb.x, bb.z), bb.z), atan2(-d.x, -d.z) + 0.25)
-	_box_body(parent, Vector3(bb.x, world.height_at(bb.x, bb.z), bb.z), atan2(-d.x, -d.z) + 0.25, Vector3(7.0, 5.0, 0.6), Vector3(0, 2.5, 0))
+	Solid.node_body(parent, bbm, "Billboard")
 	# barriers lining the start straight
 	for s in [-1.0, 1.0]:
 		var side2: float = s
@@ -221,7 +196,7 @@ static func race_dressing(world: Node3D, parent: Node3D, half_w: float) -> void:
 			var gy: float = world.height_at(bp.x, bp.z)
 			var bi := Assets.part("trackside", "Barrier")
 			_place(parent, bi, Vector3(bp.x, gy, bp.z), yaw_d)
-			_box_body(parent, Vector3(bp.x, gy, bp.z), yaw_d, Vector3(0.7, 0.9, 3.0), Vector3(0, 0.45, 0))
+			Solid.node_body(parent, bi, "Barrier")
 	# cones marking the grid boxes
 	for row in 4:
 		for col_s in [-1.0, 1.0]:
@@ -240,8 +215,8 @@ static func race_dressing(world: Node3D, parent: Node3D, half_w: float) -> void:
 			_place(parent, Assets.part("trackside", "Flag"), Vector3(fp.x, world.height_at(fp.x, fp.z), fp.z), yw + (PI if side3 > 0.0 else 0.0))
 			var tp: Vector3 = p + rr * side3 * (half_w + 5.5) - dd * 2.0
 			var ty: float = world.height_at(tp.x, tp.z)
-			_place(parent, Assets.part("trackside", "TireStack"), Vector3(tp.x, ty, tp.z), yw)
-			_cyl_body(parent, Vector3(tp.x, ty, tp.z), 1.3, 1.3)
+			var ts := _place(parent, Assets.part("trackside", "TireStack"), Vector3(tp.x, ty, tp.z), yw)
+			Solid.node_body(parent, ts, "Tyres")
 	# ---- chevron boards on the outside of bends
 	var placed := 0
 	for k in cps.size():
@@ -280,7 +255,7 @@ const PLAN := [
 	{"RockArch": 5, "PumpJack": 2, "Watchtower": 1, "Windmill": 1},
 ]
 
-## name -> [collision size, collision centre offset, clear radius, skirt size (or Vector3.ZERO)]
+## name -> [size, centre offset, clear radius, skirt size (or Vector3.ZERO)]
 const LM := {
 	"Watchtower": [Vector3(3.2, 12.0, 3.2), Vector3(0, 6.0, 0), 9.0, Vector3.ZERO],
 	"Cabin": [Vector3(7.4, 4.6, 7.4), Vector3(0, 2.3, 0), 11.0, Vector3(6.6, 3.0, 6.6)],
@@ -293,7 +268,7 @@ const LM := {
 static func landmarks(world: Node3D, parent: Node3D) -> void:
 	if Assets.scene("landmarks") == null:
 		return
-	var plan: Dictionary = PLAN[clampi(Net.map_idx, 0, PLAN.size() - 1)]
+	var plan: Dictionary = PLAN[int(world._map["rule"])] if Net.map_idx < 4 else {}
 	var rng := RandomNumberGenerator.new()
 	rng.seed = Net.world_seed * 3 + 4242
 	var spots: Array = []
@@ -351,11 +326,11 @@ static func _spawn_landmark(world: Node3D, parent: Node3D, kind: String, pos: Ve
 		mi.rotation.y = yaw
 		mi.scale = Vector3.ONE * sc
 		parent.add_child(mi)
+		var ab := Solid.node_body(parent, mi, "Arch")
 		for s in [-1.0, 1.0]:
-			var leg: Vector3 = Vector3(pos.x, gmax - 1.0, pos.z) + Vector3(s * 7.0 * sc, 0, 0).rotated(Vector3.UP, yaw)
-			_cyl_body(parent, leg, 2.5 * sc, 7.0)
+			world.add_exclusion(pos.x + cos(yaw) * s * 7.0 * sc, pos.z - sin(yaw) * s * 7.0 * sc, 6.0)
 		world.add_exclusion(pos.x, pos.z, 16.0)
-		world._anchors.append({"pos": pos + Vector3(0, 10.5, 0), "label": "Arch", "body": null})
+		world._anchors.append({"pos": pos + Vector3(0, 10.5, 0), "label": "Arch", "body": ab})
 		return
 	mi = Assets.part("landmarks", kind)
 	if mi == null:
@@ -365,8 +340,7 @@ static func _spawn_landmark(world: Node3D, parent: Node3D, kind: String, pos: Ve
 	mi.visibility_range_end = 900.0
 	parent.add_child(mi)
 	var info: Array = LM[kind]
-	var body := _box_body(parent, Vector3(pos.x, base_y, pos.z), yaw, info[0], info[1])
-	body.set_meta("label", kind)
+	var body := Solid.node_body(parent, mi, kind)
 	var skirt_size: Vector3 = info[3]
 	if skirt_size != Vector3.ZERO:
 		var sk := MeshInstance3D.new()
@@ -380,6 +354,7 @@ static func _spawn_landmark(world: Node3D, parent: Node3D, kind: String, pos: Ve
 		sk.position = Vector3(pos.x, base_y - bm.size.y * 0.5 + 0.05, pos.z)
 		sk.rotation.y = yaw
 		parent.add_child(sk)
+		Solid.mesh_body(parent, bm, sk.transform, kind)
 	world.add_exclusion(pos.x, pos.z, float(info[2]))
 	if kind == "Watchtower" or kind == "RadioMast":
 		var top := 12.0 if kind == "Watchtower" else 38.0

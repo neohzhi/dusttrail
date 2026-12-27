@@ -42,6 +42,34 @@ const TRUCKS := [
 		"body": Vector3(1.9, 0.6, 3.5), "cab": Vector3(1.5, 0.7, 1.4), "cab_z": -0.2,
 		"wx": 1.15, "wz": 1.3, "wr": 0.62, "ww": 0.5, "style": 3,
 	},
+	{
+		"name": "Buggy", "desc": "Feather-light tube frame. Rockets off the line, flies far, hates being bumped.",
+		"mass": 720.0, "engine": 3100.0, "top_high": 35.0, "top_low": 11.0, "low_mult": 1.6, "grip": 3.5,
+		"stiff": 40.0, "travel": 0.75, "max_steer": 0.58,
+		"body": Vector3(1.6, 0.45, 3.3), "cab": Vector3(1.35, 0.78, 1.3), "cab_z": -0.25,
+		"wx": 1.0, "wz": 1.35, "wr": 0.48, "ww": 0.42, "style": 4,
+	},
+	{
+		"name": "Monster", "desc": "Colossal tyres and a huge engine. Drives over almost anything, including rivals.",
+		"mass": 2000.0, "engine": 8200.0, "top_high": 23.0, "top_low": 9.0, "low_mult": 2.0, "grip": 4.2,
+		"stiff": 46.0, "travel": 0.95, "max_steer": 0.45,
+		"body": Vector3(2.0, 0.75, 3.9), "cab": Vector3(1.7, 0.8, 1.6), "cab_z": 0.05,
+		"wx": 1.35, "wz": 1.55, "wr": 0.88, "ww": 0.7, "style": 5,
+	},
+	{
+		"name": "Rally", "desc": "Rally-raid special: the fastest truck in the valley, sharp steering, modest climbing.",
+		"mass": 1050.0, "engine": 4200.0, "top_high": 38.0, "top_low": 13.0, "low_mult": 1.5, "grip": 3.9,
+		"stiff": 50.0, "travel": 0.65, "max_steer": 0.52,
+		"body": Vector3(1.9, 0.62, 4.1), "cab": Vector3(1.6, 0.66, 1.8), "cab_z": -0.2,
+		"wx": 1.0, "wz": 1.42, "wr": 0.5, "ww": 0.36, "style": 6,
+	},
+	{
+		"name": "Nomad", "desc": "Expedition camper with a roof tent. Planted and sure-footed, made for the long view.",
+		"mass": 1550.0, "engine": 5200.0, "top_high": 26.0, "top_low": 10.0, "low_mult": 1.9, "grip": 4.0,
+		"stiff": 56.0, "travel": 0.7, "max_steer": 0.45,
+		"body": Vector3(2.05, 0.8, 4.5), "cab": Vector3(1.85, 0.92, 1.5), "cab_z": 0.75,
+		"wx": 1.06, "wz": 1.62, "wr": 0.56, "ww": 0.44, "style": 7,
+	},
 ]
 
 
@@ -61,10 +89,10 @@ static func chassis_y(d: Dictionary) -> float:
 ## Stat bars (0..1) shown in the garage.
 static func stat_bars(d: Dictionary) -> Dictionary:
 	return {
-		"Top speed": float(d["top_high"]) / 36.0,
+		"Top speed": float(d["top_high"]) / 38.0,
 		"Climbing": clampf(float(d["engine"]) * float(d["low_mult"]) / float(d["mass"]) / 11.0, 0.0, 1.0),
 		"Grip": float(d["grip"]) / 4.8,
-		"Weight": float(d["mass"]) / 1800.0,
+		"Weight": float(d["mass"]) / 2000.0,
 	}
 
 

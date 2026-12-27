@@ -8,10 +8,16 @@ TRUCKS = [
     dict(name="Ranger", body=(1.9, 0.7, 4.0), cab=(1.7, 0.75, 1.9), cab_z=-0.4, wx=0.95, wz=1.4, wr=0.48, ww=0.4, style=1),
     dict(name="Hauler", body=(2.1, 0.8, 4.8), cab=(1.9, 0.9, 1.6), cab_z=1.1, wx=1.08, wz=1.75, wr=0.58, ww=0.5, style=2),
     dict(name="Crawler", body=(1.9, 0.6, 3.5), cab=(1.5, 0.7, 1.4), cab_z=-0.2, wx=1.15, wz=1.3, wr=0.62, ww=0.5, style=3),
+    dict(name="Buggy", body=(1.6, 0.45, 3.3), cab=(1.35, 0.78, 1.3), cab_z=-0.25, wx=1.0, wz=1.35, wr=0.48, ww=0.42, style=4),
+    dict(name="Monster", body=(2.0, 0.75, 3.9), cab=(1.7, 0.8, 1.6), cab_z=0.05, wx=1.35, wz=1.55, wr=0.88, ww=0.7, style=5),
+    dict(name="Rally", body=(1.9, 0.62, 4.1), cab=(1.6, 0.66, 1.8), cab_z=-0.2, wx=1.0, wz=1.42, wr=0.5, ww=0.36, style=6),
+    dict(name="Nomad", body=(2.05, 0.8, 4.5), cab=(1.85, 0.92, 1.5), cab_z=0.75, wx=1.06, wz=1.62, wr=0.56, ww=0.44, style=7),
 ]
 
 MATS = {
     "MAT_Paint": dict(color=(0.85, 0.30, 0.08), rough=0.32, metal=0.55, coat=1.0),
+    "MAT_RoofPaint": dict(color=(0.85, 0.30, 0.08), rough=0.32, metal=0.55, coat=1.0),
+    "MAT_RoofAccent": dict(color=(0.95, 0.95, 0.95), rough=0.35, metal=0.3),
     "MAT_Glass": dict(color=(0.03, 0.05, 0.07), rough=0.05, metal=0.2, alpha=0.7),
     "MAT_Trim": dict(color=(0.045, 0.045, 0.05), rough=0.78),
     "MAT_Dark": dict(color=(0.02, 0.02, 0.025), rough=0.45, metal=0.35),
@@ -245,15 +251,22 @@ def panel_lines(P, d, L, zs, y0, y1):
 
 
 def interior_fill(P, d, L):
-    """Dark cabin interior seen through the glass: seats, dash, wheel."""
-    cwb, cwt, ys, chh, zc0, zc1 = L["cwb"], L["cwt"], L["ys"], L["chh"], L["zc0"], L["zc1"]
-    zt = zc1 - d["cab"][2] * 0.38
-    box(P, (0, ys + chh * 0.38, (zc0 + zt) * 0.5 + 0.02), (cwt * 1.7, chh * 0.70, zt - zc0 - 0.08), "MAT_Interior")
-    for sx in (-0.4, 0.4):
-        box(P, (sx * cwt * 1.1, ys + 0.15, zc0 + (zc1 - zc0) * 0.35), (0.40, 0.38, 0.12), "MAT_Trim")     # seat back
-        box(P, (sx * cwt * 1.1, ys - 0.02, zc0 + (zc1 - zc0) * 0.48), (0.42, 0.10, 0.42), "MAT_Trim")      # seat cushion
-    box(P, (0, ys + 0.12, zc1 - 0.30), (cwt * 1.8, 0.22, 0.34), "MAT_Trim")      # dash
-    P.cyl((-0.36, ys + 0.26, zc1 - 0.52), 0.15, 0.15, 0.025, 'z', "MAT_Dark", 18)   # wheel
+    """The cabin interior is its own detailed model (cockpits.py); nothing blocks the view through the glass."""
+
+
+def open_cab(P, L):
+    """Cut the lid out of the body tub under the cab so the floor, seats and console can be seen."""
+    z0, z1, ys = L["zc0"] + 0.06, L["zc1"] - 0.06, L["ys"]
+    for z in (z0, z1):
+        geom = list(P.bm.verts) + list(P.bm.edges) + list(P.bm.faces)
+        bmesh.ops.bisect_plane(P.bm, geom=geom, plane_co=(0, 0, z), plane_no=(0, 0, 1))
+    P.bm.normal_update()
+    dead = []
+    for f in P.bm.faces:
+        c = f.calc_center_median()
+        if f.normal.y > 0.7 and z0 < c.z < z1 and ys - 0.2 < c.y < ys + 0.04 and abs(c.x) < L["hw"]:
+            dead.append(f)
+    bmesh.ops.delete(P.bm, geom=dead, context="FACES_ONLY")
 
 
 def greenhouse(P, d, L, rake=0.30, rear_rake=0.06, pillar_w=0.065, open_rear=False):
@@ -270,7 +283,7 @@ def greenhouse(P, d, L, rake=0.30, rear_rake=0.06, pillar_w=0.065, open_rear=Fal
           rrect((zt0 + zt1) * 0.5, cwt, cwt * 0.95, roof - 0.07, roof + 0.03, 0.07),
           rrect(zt1 - 0.02, cwt, cwt * 0.93, roof - 0.07, roof + 0.02, 0.07),
           rrect(zt1 + 0.07, cwt * 0.98, cwt * 0.91, roof - 0.08, roof - 0.005, 0.06)]
-    P.loft(rr, "MAT_Paint", True, True)
+    P.loft(rr, "MAT_RoofPaint", True, True)
     # A-pillars (raked) and rear pillars
     gb = ys + 0.04
     gt = roof - 0.07
@@ -317,6 +330,7 @@ def door_body(P, d, L, zfront, zrear, m="MAT_Paint"):
              rrect(zfront - 0.05, hw, hw * 0.975, yb + 0.06, ys + 0.01, 0.10),
              rrect(zfront, hw * 0.985, hw * 0.96, yb + 0.12, ys, 0.09)]
     P.loft(rings, m, True, True)
+    open_cab(P, L)
 
 
 def hood_front(P, d, L, zc1, hood_drop=0.30, grille_style=0):
@@ -538,6 +552,116 @@ def build_truck(d):
         roof_gear(R, d, L, "beacon")
         roof_gear(R, d, L, "led_bar")
         box(P, (0, yb + 0.58, zf + 0.02), (hw * 1.6, 0.20, 0.04), "MAT_Chrome")
+    elif style == 4:    # Buggy - open tube frame, rear engine, round lamps
+        yt = ys - 0.12
+        P.loft([rrect(zr + 0.55, hw * 0.92, hw * 0.88, yb + 0.06, yt, 0.09), rrect(zc1, hw, hw * 0.94, yb + 0.06, yt, 0.10),
+                rrect(zf - 0.35, hw * 0.72, hw * 0.64, yb + 0.10, yt - 0.04, 0.09), rrect(zf, hw * 0.40, hw * 0.30, yb + 0.16, yb + 0.34, 0.06)], "MAT_Paint", True, True)
+        open_cab(P, L)
+        for sx in (-1, 1):
+            x = sx * cwt * 1.02
+            P.tube([(sx * hw * 0.98, yt, zc1 + 0.12), (x, roof + 0.04, zc1 - 0.30), (x, roof + 0.04, zc0 + 0.05), (sx * hw * 0.85, yt + 0.02, zr + 0.45)], 0.038, "MAT_Steel", 10)
+            P.tube([(x, roof + 0.04, zc0 + 0.05), (sx * hw * 0.98, yt, zc0 + 0.02)], 0.034, "MAT_Steel", 8)
+            P.tube([(sx * (hw + 0.14), yb + 0.10, zc0 + 0.1), (sx * (hw + 0.14), yb + 0.10, zc1 - 0.05)], 0.04, "MAT_Dark", 8)
+            for z in (zc0 + 0.15, zc1 - 0.1):
+                P.tube([(sx * (hw + 0.14), yb + 0.10, z), (sx * (hw - 0.03), yb + 0.20, z)], 0.022, "MAT_Dark", 6)
+        for z in (zc1 - 0.30, zc0 + 0.05):
+            P.tube([(-cwt * 1.02, roof + 0.04, z), (cwt * 1.02, roof + 0.04, z)], 0.036, "MAT_Steel", 10)
+        P.tube([(-cwt, roof + 0.04, zc1 - 0.30), (cwt, roof + 0.04, zc0 + 0.05)], 0.022, "MAT_Steel", 6)
+        box(P, (0, roof + 0.075, (zc0 + zc1) * 0.5 - 0.15), (cwt * 1.9, 0.035, 0.72), "MAT_RoofPaint")
+        # exposed rear engine with twin pipes
+        box(P, (0, yt + 0.10, zr + 0.55), (0.62, 0.34, 0.55), "MAT_Dark")
+        for k in range(5):
+            box(P, (0, yt + 0.30, zr + 0.34 + k * 0.105), (0.54, 0.05, 0.05), "MAT_Chrome")
+        for sx in (-1, 1):
+            P.tube([(sx * 0.25, yt + 0.10, zr + 0.4), (sx * 0.36, yt + 0.20, zr + 0.05), (sx * 0.36, yt + 0.52, zr - 0.18)], 0.05, "MAT_Chrome", 10)
+        front_lights(P, d, L, round_=True, y=yt - 0.06)
+        for sx in (-1, 1):
+            P.cyl((sx * 0.16, roof + 0.17, zc1 - 0.30), 0.085, 0.085, 0.09, 'z', "MAT_Dark", 16)
+            P.cyl((sx * 0.16, roof + 0.17, zc1 - 0.245), 0.072, 0.072, 0.02, 'z', "MAT_LED", 16)
+        roof_gear(R, d, L, "led_bar")
+    elif style == 5:    # Monster - sky-high pickup on enormous tyres
+        door_body(P, d, L, zc1 + 0.02, zc0 + 0.02)
+        hood_front(P, d, L, zc1, hood_drop=0.16)
+        greenhouse(P, d, L, rake=0.34, rear_rake=0.06)
+        interior_fill(P, d, L)
+        rt = ys - 0.06
+        for sx in (-1, 1):
+            box(P, (sx * (hw - 0.04), (yb + 0.1 + rt) * 0.5, (zr + zc0) * 0.5), (0.08, rt - yb - 0.1, zc0 - zr), "MAT_Paint")
+        box(P, (0, (yb + 0.1 + rt) * 0.5, zr + 0.04), (hw * 2 - 0.02, rt - yb - 0.1, 0.08), "MAT_Paint")
+        box(P, (0, yb + 0.30, (zr + zc0) * 0.5), (hw * 2 - 0.1, 0.1, zc0 - zr), "MAT_Trim")
+        # tall roll bar with spot lamps behind the cab
+        P.tube([(-hw * 0.9, yb + 0.35, zc0 - 0.18), (-hw * 0.82, roof + 0.12, zc0 - 0.12), (hw * 0.82, roof + 0.12, zc0 - 0.12), (hw * 0.9, yb + 0.35, zc0 - 0.18)], 0.065, "MAT_Chrome", 12)
+        for k in range(4):
+            x = -hw * 0.6 + k * hw * 0.4
+            P.cyl((x, roof + 0.24, zc0 - 0.10), 0.10, 0.10, 0.10, 'z', "MAT_Dark", 16)
+            P.cyl((x, roof + 0.24, zc0 - 0.04), 0.085, 0.085, 0.02, 'z', "MAT_LED", 16)
+        for sx in (-1, 1):
+            P.cyl((sx * hw * 0.72, ys + 0.55, zc0 - 0.38), 0.085, 0.07, 1.2, 'y', "MAT_Chrome", 14)
+            # long-travel link arms to the hubs
+            for sz in (-1, 1):
+                P.tube([(sx * 0.25, yb + 0.05, sz * d["wz"] * 0.45), (sx * (d["wx"] - d["ww"] * 0.55), 0.02, sz * d["wz"])], 0.055, "MAT_Steel", 8)
+                P.tube([(sx * hw * 0.8, ys - 0.2, sz * d["wz"] * 0.82), (sx * (d["wx"] - d["ww"] * 0.55), 0.12, sz * d["wz"])], 0.05, "MAT_Accent", 10)
+        front_lights(P, d, L)
+        box(P, (0, ys - 0.26, zf + 0.02), (hw * 1.1, 0.36, 0.05), "MAT_Dark")
+        for k in range(5):
+            box(P, (0, ys - 0.40 + k * 0.07, zf + 0.05), (hw * 1.0, 0.022, 0.02), "MAT_Chrome")
+        mirrors_and_handles(P, d, L, zc1 - 0.55)
+        bumpers(P, d, L, heavy=True)
+        panel_lines(P, d, L, [zc1 - 0.90, zc0 + 0.18], yb + 0.18, ys - 0.02)
+        roof_gear(R, d, L, "led_bar")
+    elif style == 6:    # Rally raid - low roofline, rear wing, lamp pod, roof scoop
+        door_body(P, d, L, zc1 + 0.02, zc0 + 0.02)
+        hood_front(P, d, L, zc1, hood_drop=0.30)
+        greenhouse(P, d, L, rake=0.42, rear_rake=0.22)
+        interior_fill(P, d, L)
+        P.loft([rrect(zr, hw * 0.94, hw * 0.86, yb + 0.20, ys - 0.14, 0.09), rrect(zr + 0.25, hw, hw * 0.96, yb + 0.06, ys - 0.06, 0.10),
+                rrect(zc0 + 0.02, hw, hw, yb + 0.06, ys, 0.10)], "MAT_Paint", True, True)
+        for sx in (-1, 1):
+            P.tube([(sx * hw * 0.62, ys - 0.1, zr + 0.3), (sx * hw * 0.66, ys + 0.42, zr + 0.02)], 0.028, "MAT_Dark", 8)
+            box(P, (sx * hw * 1.0, ys + 0.45, zr + 0.02), (0.035, 0.24, 0.46), "MAT_Accent")
+            for sz in (-1, 1):
+                box(P, (sx * d["wx"], 0.0, sz * d["wz"] - d["wr"] - 0.10), (d["ww"] * 0.9, 0.34, 0.025), "MAT_Rubber")
+        box(P, (0, ys + 0.45, zr + 0.02), (hw * 2.02, 0.045, 0.40), "MAT_Paint")
+        box(P, (0, roof + 0.09, zc1 - 0.85), (0.46, 0.11, 0.55), "MAT_RoofPaint")
+        box(P, (0, roof + 0.095, zc1 - 0.56), (0.38, 0.07, 0.03), "MAT_RoofAccent")
+        front_lights(P, d, L, y=ys - 0.22)
+        for k in range(4):
+            x = -hw * 0.51 + k * hw * 0.34
+            P.cyl((x, yb + 0.46, zf + 0.12), 0.125, 0.125, 0.10, 'z', "MAT_Dark", 20)
+            P.cyl((x, yb + 0.46, zf + 0.18), 0.105, 0.105, 0.02, 'z', "MAT_Head", 20)
+        mirrors_and_handles(P, d, L, zc1 - 0.60)
+        bumpers(P, d, L, heavy=False)
+        panel_lines(P, d, L, [zc1 - 0.95, zc0 + 0.18], yb + 0.18, ys - 0.02)
+        roof_gear(R, d, L, "rack")
+    elif style == 7:    # Nomad - expedition camper: living box, roof tent, ladder, jerry cans
+        door_body(P, d, L, zc1 + 0.02, zc0 + 0.02)
+        hood_front(P, d, L, zc1, hood_drop=0.14)
+        greenhouse(P, d, L, rake=0.22, rear_rake=0.02)
+        interior_fill(P, d, L)
+        top = roof + 0.22
+        P.loft([rrect(zr, hw * 1.0, hw * 0.94, yb + 0.14, top - 0.06, 0.16), rrect(zr + 0.12, hw * 1.03, hw * 0.97, yb + 0.10, top, 0.18),
+                rrect(zc0 - 0.14, hw * 1.03, hw * 0.97, yb + 0.10, top, 0.18), rrect(zc0 - 0.02, hw * 1.0, hw * 0.94, yb + 0.14, top - 0.06, 0.16)], "MAT_Paint", True, True)
+        zm = (zr + zc0) * 0.5
+        for sx in (-1, 1):
+            box(P, (sx * (hw * 1.02), ys + 0.33, zm + 0.35), (0.03, 0.34, 0.62), "MAT_Dark")
+            box(P, (sx * (hw * 1.03), ys + 0.53, zm + 0.35), (0.02, 0.035, 0.72), "MAT_Steel")
+            for k in range(3):
+                box(P, (sx * (hw + 0.10), yb + 0.50, zm - 0.75 + k * 0.22), (0.15, 0.40, 0.18), "MAT_Red")
+        box(P, (0, top + 0.12, zm - 0.1), (hw * 1.75, 0.22, (zc0 - zr) * 0.72), "MAT_Canvas")
+        box(P, (0, top + 0.245, zm - 0.1), (hw * 1.8, 0.04, (zc0 - zr) * 0.74), "MAT_Dark")
+        for sx in (0.18, 0.56):
+            P.tube([(sx, yb + 0.2, zr - 0.07), (sx, top + 0.05, zr - 0.07)], 0.022, "MAT_Steel", 6)
+        for k in range(7):
+            P.tube([(0.18, yb + 0.35 + k * 0.24, zr - 0.07), (0.56, yb + 0.35 + k * 0.24, zr - 0.07)], 0.016, "MAT_Steel", 5)
+        spare(P, d, L, (-hw * 0.45, ys - 0.05, zr - 0.26))
+        front_lights(P, d, L, y=ys - 0.18)
+        mirrors_and_handles(P, d, L, zc1 - 0.55)
+        bumpers(P, d, L, heavy=True, winch=True)
+        side_steps(P, d, L, zc0 + 0.2, zc1 - 0.1)
+        panel_lines(P, d, L, [zc1 - 0.45, zc0 + 0.25], yb + 0.18, ys - 0.02)
+        P.tube([(cwb + 0.04, ys - 0.2, zc1 + 0.2), (cwb + 0.08, ys + 0.2, zc1 - 0.02), (cwb + 0.08, roof + 0.1, zc1 - 0.12)], 0.05, "MAT_Dark", 8)
+        roof_gear(R, d, L, "led_bar")
+        roof_gear(R, d, L, "beacon")
     else:               # Crawler - tube-frame rock crawler with full cage
         door_body(P, d, L, zc1 + 0.02, zc0 + 0.02)
         hood_front(P, d, L, zc1, hood_drop=0.14)
@@ -569,11 +693,11 @@ def build_truck(d):
     th = d["cab"][2] * 0.28
     zt1_ = zc1 - d["cab"][2] * 0.28
     zt0_ = zc0 + d["cab"][2] * 0.05
-    if style != 2:
+    if style not in (2, 4):
         for sx in (-1, 1):
             box(P, (sx * 0.13, ys + (0.052 if style != 0 else 0.03), zc1 + (zf - zc1) * 0.52), (0.16, 0.012, (zf - zc1) * 0.62), "MAT_Accent")
         for sx in (-1, 1):
-            box(P, (sx * 0.13, roof + 0.034, (zt0_ + zt1_) * 0.5), (0.16, 0.010, zt1_ - zt0_ - 0.1), "MAT_Accent")
+            box(P, (sx * 0.13, roof + 0.034, (zt0_ + zt1_) * 0.5), (0.16, 0.010, zt1_ - zt0_ - 0.1), "MAT_RoofAccent")
     for sx in (-1, 1):
         box(P, (sx * (hw + 0.004), ys - 0.30, (zr + zf) * 0.5 + 0.05), (0.008, 0.06, (zf - zr) - 0.9), "MAT_Accent")
         box(P, (sx * (hw + 0.004), ys - 0.38, (zr + zf) * 0.5 + 0.05), (0.008, 0.018, (zf - zr) - 1.1), "MAT_Accent")
@@ -585,7 +709,7 @@ def build_truck(d):
     # fender flares over all four tyres
     for sx in (-1, 1):
         for sz in (-1, 1):
-            fender_flare(P, d, sx, sz, L, "MAT_Paint" if style in (0, 1) else "MAT_Trim")
+            fender_flare(P, d, sx, sz, L, "MAT_Paint" if style in (0, 1, 6, 7) else ("MAT_Accent" if style == 4 else "MAT_Trim"))
             # bolts along the flare edge (rivet row)
             R_ = d["wr"] * 1.08 + 0.03
             for k in range(9):
@@ -621,14 +745,11 @@ def cab_z_off(d, f):
     return d["cab"][2] * f
 
 
-def split_glass(ob):
-    """Move every MAT_Glass face of the body into its own object 'Windscreen' (game hides it in the cockpit view)."""
+def split_glass(ob, mats=("MAT_Glass",), name="Windscreen"):
+    """Move every face with one of `mats` into its own object (the game hides Windscreen / Roof* in the cockpit view)."""
     me = ob.data
-    gi = None
-    for i, m in enumerate(me.materials):
-        if m and m.name == "MAT_Glass":
-            gi = i
-    if gi is None:
+    ids = [i for i, m in enumerate(me.materials) if m and m.name in mats]
+    if not any(pl.material_index in ids for pl in me.polygons):
         return None
     for o in bpy.context.selected_objects:
         o.select_set(False)
@@ -636,14 +757,15 @@ def split_glass(ob):
     ob.select_set(True)
     bpy.ops.object.mode_set(mode='EDIT')
     bpy.ops.mesh.select_all(action='DESELECT')
-    bpy.context.object.active_material_index = gi
-    bpy.ops.object.material_slot_select()
+    for i in ids:
+        bpy.context.object.active_material_index = i
+        bpy.ops.object.material_slot_select()
     bpy.ops.mesh.separate(type='SELECTED')
     bpy.ops.object.mode_set(mode='OBJECT')
     for o in bpy.context.selected_objects:
         if o != ob:
-            o.name = "Windscreen"
-            o.data.name = "Windscreen"
+            o.name = name
+            o.data.name = name
             return o
     return None
 
@@ -655,7 +777,10 @@ def build_all(only=None):
         clear_scene()
         parts = build_truck(d)
         gl = split_glass(parts[0])
+        rp = split_glass(parts[0], ("MAT_RoofPaint", "MAT_RoofAccent"), "Roof_Panel")
         objs = parts + ([gl] if gl else [])
+        if rp:
+            objs.append(rp)
         export_glb(objs, "truck_" + d["name"].lower())
         clear_scene()
         w = build_wheel(d)

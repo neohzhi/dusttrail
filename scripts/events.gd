@@ -6,6 +6,9 @@ extends Node
 const UiTheme := preload("res://scripts/ui_theme.gd")
 const TruckModel := preload("res://scripts/truck_model.gd")
 const Fx := preload("res://scripts/fx.gd")
+const Assets := preload("res://scripts/assets.gd")
+const Solid := preload("res://scripts/solid.gd")
+const Blimp := preload("res://scripts/blimp.gd")
 
 const GAP_MIN := 35.0
 const GAP_MAX := 60.0
@@ -46,13 +49,6 @@ func setup(w: Node3D) -> void:
 # ------------------------------------------------------------------ speed traps
 func _build_traps() -> void:
 	var K: int = world.K
-	var carbon := StandardMaterial3D.new()
-	carbon.albedo_color = Color(0.09, 0.095, 0.11)
-	carbon.metallic = 0.5
-	carbon.roughness = 0.45
-	var yellow := StandardMaterial3D.new()
-	yellow.albedo_color = Color(0.95, 0.75, 0.1)
-	yellow.roughness = 0.6
 	for k in K:
 		if k % 2 != 1:
 			continue
@@ -65,6 +61,7 @@ func _build_traps() -> void:
 		var root := Node3D.new()
 		root.position = pos
 		root.basis = basis
+		root.add_to_group("photo_hide")
 		world.add_child(root)
 		# flat timing strip painted across the road (follows the cross-slope)
 		var hl: float = world.height_at(pos.x - right.x * 9.0, pos.z - right.z * 9.0)
@@ -76,68 +73,44 @@ func _build_traps() -> void:
 		strip.rotation.z = atan2(hr - hl, 18.0)
 		strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(strip)
-		# roadside radar mast with a camera head, on the right verge
-		var mx := 11.8
-		var mh: float = world.height_at(pos.x + right.x * mx, pos.z + right.z * mx) - pos.y
-		var mast := MeshInstance3D.new()
-		mast.mesh = TruckModel.cbox(Vector3(0.32, 5.2, 0.32), 0.07)
-		mast.material_override = carbon
-		mast.position = Vector3(mx, mh + 2.6, 0)
-		root.add_child(mast)
-		var head := MeshInstance3D.new()
-		head.mesh = TruckModel.cbox(Vector3(1.3, 0.8, 1.0), 0.14)
-		head.material_override = carbon
-		head.position = Vector3(mx - 0.5, mh + 5.4, 0)
-		head.rotation_degrees = Vector3(12, -90, 0)
-		root.add_child(head)
-		var lens := MeshInstance3D.new()
-		var lm := CylinderMesh.new()
-		lm.top_radius = 0.2
-		lm.bottom_radius = 0.2
-		lm.height = 0.1
-		lens.mesh = lm
-		lens.material_override = world._glow_mat(Color(1.0, 0.1, 0.08), 3.0)
-		lens.position = Vector3(mx - 1.18, mh + 5.35, 0)
-		lens.rotation_degrees = Vector3(0, 0, 90)
-		root.add_child(lens)
-		var sign := MeshInstance3D.new()
-		sign.mesh = TruckModel.cbox(Vector3(1.9, 1.3, 0.08), 0.03)
-		sign.material_override = yellow
-		sign.position = Vector3(mx + 0.5, mh + 3.4, -14.0)
-		root.add_child(sign)
-		var spost := MeshInstance3D.new()
-		spost.mesh = TruckModel.cbox(Vector3(0.12, 3.0, 0.12), 0.02)
-		spost.material_override = carbon
-		spost.position = Vector3(mx + 0.5, mh + 1.5, -14.0)
-		root.add_child(spost)
-		var lab := Label3D.new()
-		lab.text = "SPEED\nCAMERA"
-		lab.font = UiTheme.display_font()
-		lab.font_size = 56
-		lab.pixel_size = 0.0075
-		lab.modulate = Color(0.1, 0.08, 0.02)
-		lab.outline_size = 0
-		lab.double_sided = true
-		lab.position = Vector3(mx + 0.5, mh + 3.4, -14.06)
-		lab.rotation.y = PI
-		root.add_child(lab)
-		var rec := Label3D.new()
-		rec.text = "BEST --"
-		rec.font = UiTheme.display_font()
-		rec.font_size = 48
-		rec.pixel_size = 0.009
-		rec.outline_size = 8
-		rec.modulate = Color(1.0, 0.85, 0.4)
-		rec.double_sided = true
-		rec.position = Vector3(mx - 0.1, mh + 6.4, 0)
-		root.add_child(rec)
+		# Blender-built gantry: lattice towers on both verges, radar cameras overhead and a live speed board
+		var top := 0.0
+		for side in [-1.0, 1.0]:
+			top = maxf(top, world.height_at(pos.x + right.x * side * 11.8, pos.z + right.z * side * 11.8) - pos.y)
+		var sy := top + 7.6
+		var span := Assets.part("speedtrap", "Span")
+		if span != null:
+			span.position = Vector3(0, sy, 0)
+			root.add_child(span)
+		for side in [-1.0, 1.0]:
+			var gy: float = world.height_at(pos.x + right.x * side * 11.8, pos.z + right.z * side * 11.8) - pos.y
+			for info in [["Pylon", sy + 0.35], ["Foot", gy]]:
+				var part := Assets.part("speedtrap", info[0])
+				if part == null:
+					continue
+				part.position = Vector3(side * 11.8, info[1], 0)
+				root.add_child(part)
+				Solid.mesh_body(root, part.mesh, part.transform, "Speed gantry")
+		var labels: Array = []
+		for face in [1.0, -1.0]:
+			var lab := Label3D.new()
+			lab.text = "SPEED TRAP\nBEST  --"
+			lab.font = UiTheme.display_font()
+			lab.font_size = 96
+			lab.pixel_size = 0.0092
+			lab.outline_size = 10
+			lab.modulate = Color(0.45, 0.95, 1.0)
+			lab.position = Vector3(0, sy + 1.45, face * 0.17)
+			lab.rotation.y = 0.0 if face > 0.0 else PI
+			root.add_child(lab)
+			labels.append(lab)
 		var lamp := OmniLight3D.new()
 		lamp.light_color = Color(1.0, 0.9, 0.8)
 		lamp.omni_range = 40.0
 		lamp.light_energy = 0.0
-		lamp.position = Vector3(mx - 1.0, mh + 5.4, 0)
+		lamp.position = Vector3(0, sy - 1.2, 0)
 		root.add_child(lamp)
-		_traps.append({"pos": pos, "dir": dir, "cd": 0.0, "best": 0.0, "label": rec, "lamp": lamp})
+		_traps.append({"pos": pos, "dir": dir, "cd": 0.0, "best": 0.0, "labels": labels, "lamp": lamp})
 
 
 func _check_traps(delta: float, car: Node3D) -> void:
@@ -158,9 +131,9 @@ func _check_traps(delta: float, car: Node3D) -> void:
 				world.toast("Speed trap: %d km/h - too slow to count" % int(kmh))
 				continue
 			var cash := int(maxf(0.0, kmh - 70.0) * 0.9)
-			if kmh > float(tr["best"]):
-				tr["best"] = kmh
-				(tr["label"] as Label3D).text = "BEST %d" % int(kmh)
+			tr["best"] = maxf(float(tr["best"]), kmh)
+			for lab in tr["labels"]:
+				(lab as Label3D).text = "%d KM/H\nBEST  %d" % [int(kmh), int(tr["best"])]
 			_reward(cash, int(cash * 0.4), "SPEED TRAP  %d km/h" % int(kmh))
 			Profile.stat_max("top_speed", kmh)
 
@@ -262,45 +235,19 @@ func _start_airdrop(p: Vector3) -> void:
 	world.add_child(crate)
 	crate.position = p + Vector3(0, 95.0, 0)
 	_ev_nodes.append(crate)
-	var box := MeshInstance3D.new()
-	box.mesh = TruckModel.cbox(Vector3(1.7, 1.3, 1.7), 0.12)
-	var bm := StandardMaterial3D.new()
-	bm.albedo_color = Color(0.85, 0.35, 0.08)
-	bm.roughness = 0.55
-	bm.metallic = 0.3
-	box.material_override = bm
-	box.position = Vector3(0, 0.65, 0)
-	crate.add_child(box)
-	var band := MeshInstance3D.new()
-	band.mesh = TruckModel.cbox(Vector3(1.76, 0.18, 1.76), 0.05)
-	band.material_override = world._glow_mat(Color(1.0, 0.85, 0.2), 1.6)
-	band.position = Vector3(0, 0.8, 0)
-	crate.add_child(band)
-	var chute := MeshInstance3D.new()
-	var sm := SphereMesh.new()
-	sm.radius = 3.6
-	sm.height = 3.6
-	sm.is_hemisphere = true
-	chute.mesh = sm
-	var cmat := StandardMaterial3D.new()
-	cmat.albedo_color = Color(0.95, 0.93, 0.88)
-	cmat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	cmat.roughness = 0.9
-	chute.material_override = cmat
-	chute.position = Vector3(0, 5.2, 0)
-	crate.add_child(chute)
-	for i in 4:
-		var rope := MeshInstance3D.new()
-		var rm := CylinderMesh.new()
-		rm.top_radius = 0.02
-		rm.bottom_radius = 0.02
-		rm.height = 5.2
-		rope.mesh = rm
-		rope.material_override = cmat
-		var a := TAU * float(i) / 4.0
-		rope.position = Vector3(cos(a) * 1.7, 2.9, sin(a) * 1.7)
-		rope.rotation = Vector3(-sin(a) * 0.34, 0, cos(a) * 0.34)
-		crate.add_child(rope)
+	for piece in ["Crate", "Chute"]:
+		var part := Assets.part("airdrop", piece)
+		if part != null:
+			crate.add_child(part)
+	var chute: Node3D = crate.get_node_or_null("Chute")
+	if chute == null:
+		chute = Node3D.new()
+		crate.add_child(chute)
+	# the airship swings in over the drop zone, releases the crate and drifts off
+	var ship := Blimp.new()
+	world.add_child(ship)
+	ship.go_to(p + Vector3(-150.0, 122.0, -60.0), p + Vector3(0, 112.0, 0))
+	_ev_nodes.append(ship)
 	_beam(p, Color(1.0, 0.45, 0.15), 130.0, 1.2)
 	_ev = {"kind": "air", "pos": p, "node": crate, "chute": chute, "left": 100.0, "landed": false, "color": Color(1.0, 0.55, 0.2), "title": "AIRDROP"}
 	_announce("AIRDROP INBOUND", Color(1.0, 0.7, 0.3))

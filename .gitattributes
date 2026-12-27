@@ -6,3 +6,5 @@
 *.ogg binary
 *.wav binary
 *.exe binary
+*.ico binary
+*.jpg binary

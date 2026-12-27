@@ -14,7 +14,7 @@ const MODES := [
 	{"name": "Wheel cam", "type": 2, "dist": 4.6, "h": 0.0, "pitch": 0.18, "look": 0.0, "fov": 62.0},
 ]
 
-var car: VehicleBody3D
+var car: RigidBody3D
 var world: Node
 var mode: int = 0
 var yaw_off: float = 0.0
@@ -33,12 +33,12 @@ var _t := 0.0
 var _roll := 0.0
 
 
-func setup(c: VehicleBody3D, w: Node) -> void:
+func setup(c: RigidBody3D, w: Node) -> void:
 	car = c
 	world = w
 	top_level = true
 	near = 0.12
-	far = 1800.0
+	far = 2600.0
 	_cur_yaw = _car_yaw()
 	_fov_cur = float(MODES[mode]["fov"])
 	if Net.test_cam >= 0:
@@ -205,7 +205,7 @@ func _first_person(m: Dictionary, back: float) -> void:
 	var local: Vector3
 	if m["name"] == "Cockpit":
 		# driver's eyes: right-hand seat, just under the headliner
-		local = Vector3(-0.36, float(L["ys"]) + 0.72, float(L["zc1"]) - 1.04)
+		local = Vector3(-0.36, minf(float(L["ys"]) + 0.60, float(L["roof_y"]) - 0.11), float(L["zc1"]) - 1.02)
 	else:
 		# bonnet cam: just above the windscreen base so the whole bonnet sweeps out ahead of you
 		local = Vector3(0.0, float(L["ys"]) + 0.52, float(L["zc1"]) + 0.12)

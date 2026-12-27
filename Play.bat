@@ -13,5 +13,5 @@ if not defined EXE (
 )
 "%EXE%" --path . --rendering-method forward_plus
 echo.
-echo ---- Game closed (exit code %errorlevel%). If it did not start, your GPU may not support Vulkan: use Play.bat instead. ----
+echo ---- Game closed (exit code %errorlevel%). If it did not start, your GPU may not support Vulkan: use Play_Compatible.bat instead. ----
 pause

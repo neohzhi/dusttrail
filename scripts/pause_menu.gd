@@ -8,7 +8,8 @@ signal start_race
 signal change_world(mode: String, map: int, seed_v: int, laps: int, ai: bool)
 
 const UiTheme := preload("res://scripts/ui_theme.gd")
-const Maps := preload("res://scripts/maps.gd")
+const PlaySelect := preload("res://scripts/play_select.gd")
+const Modes := preload("res://scripts/modes.gd")
 const SettingsUI := preload("res://scripts/settings_ui.gd")
 
 var _main: Control
@@ -17,16 +18,7 @@ var _sui: Control
 var _host_box: VBoxContainer
 var _leave_btn: Button
 var _race_btn: Button
-var _world_page: Control
-var _sel_mode := "free"
-var _sel_map := 0
-var _mode_btns: Dictionary = {}
-var _map_btns: Array = []
-var _laps: SpinBox
-var _seed: LineEdit
-var _apply_btn: Button
-var _note: Label
-var _ai: CheckBox
+var _world_page: CanvasLayer
 
 
 func _ready() -> void:
@@ -103,107 +95,20 @@ func _on_leave() -> void:
 
 
 func _build_world_page() -> void:
-	_world_page = CenterContainer.new()
-	UiTheme.full_rect(_world_page)
-	_world_page.visible = false
+	_world_page = PlaySelect.new()
 	add_child(_world_page)
-	var panel := PanelContainer.new()
-	_world_page.add_child(panel)
-	var box := VBoxContainer.new()
-	box.custom_minimum_size = Vector2(520, 0)
-	box.add_theme_constant_override("separation", 12)
-	panel.add_child(box)
-	var t := Label.new()
-	t.text = "CHANGE GAME"
-	t.add_theme_font_override("font", UiTheme.display_font())
-	t.add_theme_font_size_override("font_size", 40)
-	box.add_child(t)
-	box.add_child(UiTheme.heading("MODE"))
-	var mrow := HBoxContainer.new()
-	box.add_child(mrow)
-	var mg := ButtonGroup.new()
-	for md in [["free", "FREE ROAM"], ["race", "RACE"], ["crown", "CROWN CHASE"]]:
-		var b := Button.new()
-		b.text = md[1]
-		b.toggle_mode = true
-		b.theme_type_variation = "CompactButton"
-		b.button_group = mg
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var key: String = md[0]
-		b.pressed.connect(func():
-			_sel_mode = key
-			_refresh_world_page())
-		mrow.add_child(b)
-		_mode_btns[key] = b
-	box.add_child(UiTheme.heading("MAP"))
-	var grid := GridContainer.new()
-	grid.columns = 2
-	box.add_child(grid)
-	var pg := ButtonGroup.new()
-	for i in Maps.MAPS.size():
-		var mb := Button.new()
-		mb.text = str(Maps.MAPS[i]["name"])
-		mb.toggle_mode = true
-		mb.button_group = pg
-		mb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var idx: int = i
-		mb.pressed.connect(func(): _sel_map = idx)
-		grid.add_child(mb)
-		_map_btns.append(mb)
-	var orow := HBoxContainer.new()
-	box.add_child(orow)
-	var ll := Label.new()
-	ll.text = "LAPS"
-	ll.add_theme_color_override("font_color", UiTheme.SAND)
-	orow.add_child(ll)
-	_laps = SpinBox.new()
-	_laps.min_value = 1
-	_laps.max_value = 9
-	_laps.value = 2
-	orow.add_child(_laps)
-	var sl := Label.new()
-	sl.text = "SEED"
-	sl.add_theme_color_override("font_color", UiTheme.SAND)
-	orow.add_child(sl)
-	_seed = LineEdit.new()
-	_seed.custom_minimum_size = Vector2(120, 0)
-	orow.add_child(_seed)
-	_ai = CheckBox.new()
-	_ai.text = "Race against AI drivers (solo only)"
-	box.add_child(_ai)
-	_note = UiTheme.muted("", 18)
-	box.add_child(_note)
-	_apply_btn = _btn(box, "APPLY AND RESTART", true)
-	_apply_btn.pressed.connect(func():
-		var sd := int(_seed.text) if _seed.text.is_valid_int() else Net.world_seed
-		change_world.emit(_sel_mode, _sel_map, sd, int(_laps.value), _ai.button_pressed))
-	_btn(box, "Back").pressed.connect(func(): _show_world_page(false))
-
-
-func _refresh_world_page() -> void:
-	_laps.editable = _sel_mode == "race"
-	for k in _mode_btns.keys():
-		(_mode_btns[k] as Button).set_pressed_no_signal(k == _sel_mode)
-	for i in _map_btns.size():
-		(_map_btns[i] as Button).set_pressed_no_signal(i == _sel_map)
-	var solo := Net.real_player_count() == 1
-	_ai.visible = _sel_mode == "race" and solo
-	var txt := "Everyone in the game is moved to the new world." if not solo else "Starts a fresh world right away."
-	if _sel_mode == "crown":
-		txt += "  Crown Chase is built for 2+ players."
-	_note.text = txt
+	_world_page.confirmed.connect(func(_action: String, cfg: Dictionary):
+		var mode := str(cfg["mode"])
+		Net.tod_sel = int(cfg["tod"])
+		var ai: bool = bool(Modes.get_mode(mode)["bots"]) and Net.real_player_count() == 1
+		change_world.emit(mode, int(cfg["map"]), int(cfg["seed"]), int(cfg["laps"]), ai))
 
 
 func _show_world_page(on: bool) -> void:
 	if on:
-		_sel_mode = str(Net.race["mode"])
-		_sel_map = Net.map_idx
-		_seed.text = str(Net.world_seed)
-		_laps.value = int(Net.race["laps"])
-		_ai.button_pressed = Net.ai_race
-		_refresh_world_page()
-	_world_page.visible = on
-	_main.visible = not on and not _settings.visible
+		_world_page.open({"mode": str(Net.race["mode"]), "map": Net.map_idx, "laps": int(Net.race["laps"]), "tod": Net.tod_sel, "seed": Net.world_seed}, true)
+	else:
+		_world_page.close()
 
 
 func _show_settings(on: bool) -> void:
@@ -220,7 +125,7 @@ func open() -> void:
 	_leave_btn.text = "Leave game"
 	_host_box.visible = Net.is_host
 	var racing: bool = Net.race["state"] == "racing" or Net.race["state"] == "countdown"
-	_race_btn.visible = Net.race["mode"] == "race"
+	_race_btn.visible = Modes.has_round(str(Net.race["mode"]))
 	_race_btn.disabled = racing
 
 

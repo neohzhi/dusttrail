@@ -21,5 +21,5 @@ void fragment() {
 	ALBEDO = gold.rgb * 0.8;
 	METALLIC = 1.0;
 	ROUGHNESS = 0.18;
-	EMISSION = mix(gold.rgb, vec3(1.0, 0.95, 0.7), rim) * (0.9 + rim * 2.2) * pulse;
+	EMISSION = mix(gold.rgb, vec3(1.0, 0.95, 0.7), rim) * (0.28 + rim * 1.7) * pulse;
 }

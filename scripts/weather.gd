@@ -48,6 +48,28 @@ func setup(p_kind: String) -> void:
 			pm.scale_max = 0.16
 			pm.color = Color(0.93, 0.82, 0.6, 0.5)
 			_gp.position = Vector3(0, 2.5, 0)
+		"petals":
+			pm.emission_box_extents = Vector3(38, 9, 38)
+			pm.direction = Vector3(0.6, -0.5, 0.3)
+			pm.spread = 40.0
+			pm.gravity = Vector3(0.1, -0.25, 0.05)
+			pm.initial_velocity_min = 0.6
+			pm.initial_velocity_max = 1.8
+			pm.scale_min = 0.08
+			pm.scale_max = 0.15
+			pm.color = Color(1.0, 0.70, 0.82, 0.95)
+			_gp.position = Vector3(0, 5, 0)
+		"ash":
+			pm.emission_box_extents = Vector3(42, 12, 42)
+			pm.direction = Vector3(0.3, 0.5, 0.2)
+			pm.spread = 60.0
+			pm.gravity = Vector3(0.05, 0.06, 0.0)
+			pm.initial_velocity_min = 0.4
+			pm.initial_velocity_max = 1.6
+			pm.scale_min = 0.05
+			pm.scale_max = 0.13
+			pm.color = Color(1.0, 0.42, 0.10, 0.9)
+			_gp.position = Vector3(0, 4, 0)
 		"embers":
 			pm.emission_box_extents = Vector3(46, 6, 46)
 			pm.direction = Vector3(1, 0.12, 0.2)

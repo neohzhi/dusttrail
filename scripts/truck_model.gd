@@ -402,6 +402,9 @@ static func build(d: Dictionary, color: Color, look: Array = []) -> Node3D:
 	swap["MAT_Tail"] = tail_mat
 	swap["MAT_Amber"] = amber_mat
 	swap["MAT_Glass"] = _glass()
+	swap["MAT_RoofPaint"] = mats["MAT_Paint"]
+	if mats.has("MAT_Accent"):
+		swap["MAT_RoofAccent"] = mats["MAT_Accent"]
 	root.set_meta("head_mat", mats["MAT_Head"])
 	root.set_meta("tail_mat", tail_mat)
 	root.set_meta("paint_mat", mats["MAT_Paint"])
@@ -412,7 +415,7 @@ static func build(d: Dictionary, color: Color, look: Array = []) -> Node3D:
 		var mi := n as MeshInstance3D
 		var out := MeshInstance3D.new()
 		out.mesh = mi.mesh
-		out.name = "Windscreen" if mi.name == "Windscreen" else ("Roof" if str(mi.name).begins_with("Roof") else "Body")
+		out.name = "Windscreen" if mi.name == "Windscreen" else (str(mi.name) if str(mi.name).begins_with("Roof") else "Body")
 		for s in mi.mesh.get_surface_count():
 			var sm: Material = mi.mesh.surface_get_material(s)
 			var key := sm.resource_name if sm != null else ""
@@ -423,6 +426,15 @@ static func build(d: Dictionary, color: Color, look: Array = []) -> Node3D:
 				c.vertex_color_use_as_albedo = true
 				out.set_surface_override_material(s, c)
 		root.add_child(out)
+	# the detailed interior: harnesses and trim follow the truck's own colours
+	var cab_int := Assets.make("cockpit_" + str(d["name"]).to_lower(), {"MAT_CPaint": mats["MAT_Paint"], "MAT_CStitch": mats.get("MAT_Accent", mats["MAT_Paint"])})
+	if cab_int != null:
+		cab_int.name = "Cockpit"
+		var parts: Array = []
+		Assets._walk(cab_int, parts)
+		for part in parts:
+			(part as GeometryInstance3D).visibility_range_end = 70.0      # nobody can see dashboard knobs from afar
+		root.add_child(cab_int)
 	src.free()
 	var body: Vector3 = d["body"]
 	var cab: Vector3 = d["cab"]

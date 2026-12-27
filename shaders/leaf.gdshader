@@ -14,8 +14,18 @@ uniform float ao_k = 1.0;
 uniform float rough = 0.92;
 uniform float wind = 0.0;
 uniform float height_ref = 7.0;
+uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D mask_tex : filter_linear_mipmap, repeat_enable;
+uniform float detail = 1.0;
+uniform vec4 rim_col : source_color = vec4(0.6, 0.7, 0.9, 1.0);
+uniform float rim = 0.25;
+uniform float glow = 0.0;
+varying vec3 wpos;
+varying vec3 wnrm;
 
 void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	if (wind > 0.0) {
 		vec3 o = MODEL_MATRIX[3].xyz;
 		float k = clamp(VERTEX.y / height_ref, 0.0, 1.0);
@@ -35,8 +45,17 @@ void fragment() {
 	vec3 alt_c = mix(col_alt * (0.7 + 0.6 * COLOR.b), col_alt2 * (0.25 + 0.75 * (1.0 - COLOR.b)), is_light);
 	vec3 base = mix(alt_c, main_c, is_main);
 	base = mix(base, col_top, clamp(COLOR.g * top_amt, 0.0, 1.0));
+	vec3 tw = pow(abs(wnrm), vec3(4.0)); tw /= max(tw.x + tw.y + tw.z, 0.001);
+	float sc = 0.55;
+	vec4 m = texture(mask_tex, wpos.zy * sc) * tw.x + texture(mask_tex, wpos.xz * sc) * tw.y + texture(mask_tex, wpos.xy * sc) * tw.z;
+	base *= mix(1.0, 0.68 + 0.70 * m.r, detail);
+	base *= 1.0 - 0.35 * smoothstep(0.30, 0.02, m.a) * detail * 0.25;
+	float fres = pow(1.0 - clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0), 3.0);
 	ALBEDO = base * ao;
-	BACKLIGHT = base * translucency * is_main;
-	ROUGHNESS = rough;
-	SPECULAR = 0.25;
+	AO = mix(1.0, ao, 0.6);
+	ROUGHNESS = clamp(rough + (m.b - 0.5) * 0.3, 0.05, 1.0);
+	SPECULAR = 0.3;
+	EMISSION = rim_col.rgb * base * fres * rim * ao * 2.0 + base * glow * (0.6 + 0.4 * sin(TIME * 1.5 + wpos.x * 0.4));
+	BACKLIGHT = base * max(translucency, 0.55) * is_main;
+	SSS_STRENGTH = 0.35 * is_main;
 }

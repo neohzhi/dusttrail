@@ -9,10 +9,15 @@ signal coin_collected(total_chain: int)
 signal pad_hit
 signal ramp_ready
 
+const Assets := preload("res://scripts/assets.gd")
+const GfxTex := preload("res://scripts/gfx_tex.gd")
 const Fx := preload("res://scripts/fx.gd")
 const Maps := preload("res://scripts/maps.gd")
 
 const COIN_RESPAWN := 110.0
+const SAMPLE := 0.7        # spacing of set-piece footprint samples, m
+const PASS_UNDER := 0.35   # a truck simply rolls over anything lower than this above the ground
+const PASS_OVER := 10.0    # and a jump never reaches anything higher than this
 
 var world: Node3D
 var ramps: Array = []              # {pos: Vector3, dir: Vector3, len, wid, hgt}
@@ -29,6 +34,7 @@ var _scan := 0
 var _rng := RandomNumberGenerator.new()
 var _pad_mat: ShaderMaterial
 var _ramp_mat: StandardMaterial3D
+var _blocked: Dictionary = {}   # 1 m ground cells (Vector2i) covered by a solid set piece
 
 
 func setup(w: Node3D) -> void:
@@ -39,6 +45,7 @@ func setup(w: Node3D) -> void:
 	_ramp_mat.roughness = 0.75
 	_pad_mat = ShaderMaterial.new()
 	_pad_mat.shader = load("res://shaders/boost_pad.gdshader")
+	_map_set_pieces()
 	_place_ramps()
 	_place_pads()
 	_place_coins()
@@ -46,6 +53,49 @@ func setup(w: Node3D) -> void:
 
 
 # ------------------------------------------------------------------ placement
+## Set pieces (torii, lanterns, arches and other landmarks) have collision but no entry in
+## world.props_near(). Note which ground they cover, so no ramp, pad or coin lands in one.
+func _map_set_pieces() -> void:
+	var ground: Dictionary = {}   # terrain height per 2 m patch, shared by many triangles
+	for node in world.find_children("*", "StaticBody3D", true, false):
+		if not node.has_meta("label"):
+			continue          # terrain and other plain colliders
+		for child in node.get_children():
+			var cs := child as CollisionShape3D
+			if cs == null or not cs.shape is ConcavePolygonShape3D:
+				continue
+			var faces := (cs.shape as ConcavePolygonShape3D).get_faces()
+			var xf := (node as StaticBody3D).global_transform * cs.transform
+			for i in range(0, faces.size(), 3):
+				var j := i + 1
+				_mark_triangle(xf * faces[i], xf * faces[j], xf * faces[j + 1], ground)
+
+
+func _mark_triangle(a: Vector3, b: Vector3, c: Vector3, ground: Dictionary) -> void:
+	var longest := maxf(a.distance_to(b), maxf(b.distance_to(c), c.distance_to(a)))
+	var steps := maxi(1, ceili(longest / SAMPLE))
+	var mid := (a + b + c) / 3.0
+	var patch := Vector2i(floori(mid.x * 0.5), floori(mid.z * 0.5))
+	if not ground.has(patch):
+		ground[patch] = float(world.height_at(mid.x, mid.z))
+	var floor_y: float = ground[patch]
+	for i in steps + 1:
+		for j in steps + 1 - i:
+			var p := a + (b - a) * (float(i) / steps) + (c - a) * (float(j) / steps)
+			if p.y - floor_y > PASS_UNDER and p.y - floor_y < PASS_OVER:
+				_blocked[Vector2i(floori(p.x), floori(p.z))] = true
+
+
+func _near_set_piece(p: Vector3, r: float) -> bool:
+	var centre := Vector2i(floori(p.x), floori(p.z))
+	var reach := ceili(r)
+	for dx in range(-reach, reach + 1):
+		for dz in range(-reach, reach + 1):
+			if dx * dx + dz * dz <= r * r and _blocked.has(centre + Vector2i(dx, dz)):
+				return true
+	return false
+
+
 ## A spot is usable when it is dry, nearly flat, away from gates and other stunts, and no tree / rock
 ## is on the ramp, on the run-up before it, or on the landing zone after it.
 func _ground_ok(p: Vector3, dir: Vector3, length: float, width: float, flat: float = 0.7, run_up: float = 9.0, landing: float = 24.0) -> bool:
@@ -86,6 +136,12 @@ func _ground_ok(p: Vector3, dir: Vector3, length: float, width: float, flat: flo
 	for pd in pads:
 		if (pd["pos"] as Vector3).distance_to(p) < (14.0 if length > 10.0 else 9.0):
 			return false
+	# last, as it is the costliest: nothing solid on the run-up, the ramp or the landing
+	d = -run_up
+	while d <= length + landing:
+		if _near_set_piece(p + dir * d, clear if d < length + 6.0 else 4.5):
+			return false
+		d += 2.0
 	return true
 
 
@@ -117,33 +173,64 @@ func _add_ramp(p: Vector3, dir: Vector3, length: float, width: float, height: fl
 	var mesh := _ramp_mesh(length, width, height)
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
-	mi.material_override = _ramp_mat
+	var deck := ShaderMaterial.new()
+	deck.shader = load("res://shaders/ramp.gdshader")
+	deck.set_shader_parameter("mask_tex", GfxTex.mask())
+	deck.set_shader_parameter("normal_tex", GfxTex.normal_map())
+	deck.set_shader_parameter("ramp_len", length)
+	deck.set_shader_parameter("ramp_wid", width)
+	mi.material_override = deck
 	body.add_child(mi)
 	var cs := CollisionShape3D.new()
 	cs.shape = mesh.create_trimesh_shape()
 	body.add_child(cs)
 	add_child(body)
 	body.global_transform = Transform3D(Basis(Vector3.UP, atan2(dir.x, dir.z)), base)
-	# glowing edge markers so ramps read from far away
-	var edge := StandardMaterial3D.new()
-	edge.albedo_color = Color(1.0, 0.55, 0.1)
-	edge.emission_enabled = true
-	edge.emission = Color(1.0, 0.55, 0.1)
-	edge.emission_energy_multiplier = 2.2
+	# lip markers with lamps and pennants so ramps read from far away
 	for sx in [-1.0, 1.0]:
-		var post := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		bm.size = Vector3(0.22, 1.1, 0.22)
-		post.mesh = bm
-		post.material_override = edge
-		post.position = Vector3(sx * (width * 0.5 + 0.05), height + 0.45, length)
-		body.add_child(post)
+		var post := Assets.part("marker", "Marker")
+		if post != null:
+			post.position = Vector3(sx * (width * 0.5 + 0.12), height - 0.05, length - 0.12)
+			body.add_child(post)
 	ramps.append({"pos": base, "dir": dir, "len": length, "wid": width, "hgt": height})
 	var ez := -8.0
 	while ez <= length + 2.0:
 		var ep: Vector3 = base + dir * ez
 		world.add_exclusion(ep.x, ep.z, width * 0.5 + 1.4)
 		ez += 3.0
+
+
+## Hardware around a boost pad, every piece seated on the ground: lit side rails, raised chevrons and corner
+## emitters. All of it is low enough to drive straight over, so none of it is solid.
+func _dress_pad(p: Vector3, dir: Vector3) -> void:
+	var right := dir.cross(Vector3.UP).normalized()
+	for side in [-2.72, 2.72]:
+		for f in [-3.0, -1.0, 1.0, 3.0]:
+			_seat_part("Rail", p + dir * f + right * side, dir, side > 0.0)
+	for f in [-2.3, 0.0, 2.3]:
+		_seat_part("Arrow", p + dir * f, dir, false)
+	for side in [-2.72, 2.72]:
+		for f in [-4.35, 4.35]:
+			_seat_part("Emitter", p + dir * f + right * side, dir, false)
+
+
+## Place a boost-pad part on the terrain, pitched and rolled with the ground under it.
+func _seat_part(part: String, at: Vector3, dir: Vector3, flip: bool) -> void:
+	var mi := Assets.part("boostpad", part)
+	if mi == null:
+		return
+	var right := dir.cross(Vector3.UP).normalized()
+	var fwd := Vector3(dir.x * 1.6, world.height_at(at.x + dir.x * 0.8, at.z + dir.z * 0.8) - world.height_at(at.x - dir.x * 0.8, at.z - dir.z * 0.8), dir.z * 1.6).normalized()
+	var side := Vector3(right.x * 1.6, world.height_at(at.x + right.x * 0.8, at.z + right.z * 0.8) - world.height_at(at.x - right.x * 0.8, at.z - right.z * 0.8), right.z * 1.6).normalized()
+	var up := side.cross(fwd).normalized()
+	var x := up.cross(fwd).normalized()
+	var b := Basis(x, up, fwd)
+	if flip:
+		b = b * Basis(Vector3.UP, PI)
+	mi.transform = Transform3D(b, Vector3(at.x, world.height_at(at.x, at.z) + 0.04, at.z))
+	mi.visibility_range_end = 260.0
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
 
 
 ## Curved kicker: low entry, steeper lip. Local space: +Z is the climbing direction, y=0 is the base plane.
@@ -275,6 +362,7 @@ func _add_pad(p: Vector3, dir: Vector3) -> void:
 	var am := ArrayMesh.new()
 	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	node.mesh = am
+	_dress_pad(p, dir)
 	pads.append({"pos": p, "dir": dir, "node": node, "cd": 0.0})
 	for f in [-3.0, 0.0, 3.0]:
 		world.add_exclusion(p.x + dir.x * f, p.z + dir.z * f, 4.2)
@@ -319,15 +407,37 @@ func _place_coins() -> void:
 func _add_coin(p: Vector3) -> void:
 	if world.props_near(p.x, p.z, 1.6) or float(world.height_at(p.x, p.z)) < float(world.water_level) + 0.3:
 		return
+	if _near_set_piece(p, 1.0):
+		return
 	_coin_pos.append(p)
 	_coin_alive.append(true)
 	_coin_back.append(0.0)
 
 
 func _build_coin_mesh() -> void:
-	var cm := PrismMesh.new()          # a faceted energy shard (spins in the shader)
-	cm.size = Vector3(0.8, 1.1, 0.35)
-	cm.left_to_right = 0.5
+	# a struck gold coin: raised rim, recessed face and a centre boss (spins in the shader)
+	var st := SurfaceTool.new()
+	var face := CylinderMesh.new()
+	face.top_radius = 0.46
+	face.bottom_radius = 0.46
+	face.height = 0.09
+	face.radial_segments = 24
+	face.rings = 1
+	var rim := TorusMesh.new()
+	rim.inner_radius = 0.43
+	rim.outer_radius = 0.58
+	rim.rings = 24
+	rim.ring_segments = 8
+	var boss := CylinderMesh.new()
+	boss.top_radius = 0.19
+	boss.bottom_radius = 0.19
+	boss.height = 0.18
+	boss.radial_segments = 6
+	boss.rings = 1
+	var upright := Transform3D(Basis(Vector3.RIGHT, PI / 2.0), Vector3.ZERO)
+	for part in [face, rim, boss]:
+		st.append_from(part, 0, upright)
+	var cm := st.commit()
 	_coin_mm = MultiMesh.new()
 	_coin_mm.transform_format = MultiMesh.TRANSFORM_3D
 	_coin_mm.mesh = cm
