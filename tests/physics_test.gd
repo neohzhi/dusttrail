@@ -93,6 +93,11 @@ func _run() -> void:
 			if only == "" or String(case.get_method()).contains(only):
 				await case.call(t)
 	print("DONE  failures=%d" % _fails)
+	if car != null:
+		car.queue_free()  # its engine sound must stop before exit, or it is reported as leaked
+	await get_tree().process_frame
+	OS.delay_msec(150)  # real time, whatever --fixed-fps says: the audio thread lets go
+	await get_tree().process_frame
 	get_tree().quit(1 if _fails > 0 else 0)
 
 

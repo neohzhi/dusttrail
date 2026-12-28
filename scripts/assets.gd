@@ -33,6 +33,17 @@ static func scene(file: String) -> Node:
 	return _scenes[file]
 
 
+## The cached templates are Nodes that never enter the tree, so nothing else frees them, and every
+## mesh and material they hold is reported as leaked when the game closes. Call once, at shutdown.
+static func clear_cache() -> void:
+	for template: Node in _scenes.values():
+		if template != null:
+			template.free()
+	_scenes.clear()
+	_meshes.clear()
+	_dressed.clear()
+
+
 static func instance(file: String) -> Node3D:
 	var s := scene(file)
 	return (s.duplicate() as Node3D) if s != null else null

@@ -33,6 +33,7 @@ var _solo_btn: Button
 var _host_btn: Button
 var _status: Label
 var _world: Node3D = null
+var _quitting := false
 var _args_map := 0
 var _args_seed := 1337
 var _settings_page: Control
@@ -432,7 +433,7 @@ func _build_menu() -> void:
 	sbtn.pressed.connect(func(): _settings_page.visible = true)
 	nav.add_child(sbtn)
 	var qbtn := _nav_button("QUIT")
-	qbtn.pressed.connect(func(): get_tree().quit())
+	qbtn.pressed.connect(_quit)
 	nav.add_child(qbtn)
 	nav.add_child(HSeparator.new())
 	nav.add_child(UiTheme.heading("CHALLENGES"))
@@ -840,13 +841,26 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
-		# tidy shutdown: free the running game (sounds, particles, network) before quitting
-		if _world != null:
-			_world.queue_free()
-			_world = null
-		Net.leave()
-		await get_tree().process_frame
-		get_tree().quit()
+		_quit()
+
+
+## Tidy shutdown for the Quit button and the window's close button: free the running game
+## (particles, network), silence every sound, and give the audio thread a moment to let go of it
+## before quitting. A sound still playing at exit is reported as a leaked object.
+func _quit() -> void:
+	if _quitting:
+		return
+	_quitting = true
+	if _world != null:
+		_world.queue_free()
+		_world = null
+	Net.leave()
+	Music.set_process(false)        # or its cross-fade would start the menu theme again
+	for type in ["AudioStreamPlayer", "AudioStreamPlayer3D"]:
+		for player in get_tree().root.find_children("*", type, true, false):
+			player.call("stop")
+	await get_tree().create_timer(0.15).timeout
+	get_tree().quit()
 
 
 # ------------------------------------------------------------------ perf probe (dev):  --perf=<physics frames>

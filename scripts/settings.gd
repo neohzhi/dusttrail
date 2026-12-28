@@ -3,6 +3,7 @@ extends Node
 
 signal changed
 
+const Assets := preload("res://scripts/assets.gd")
 const PATH := "user://settings.cfg"
 const QUALITY_NAMES := ["Low", "Medium", "High", "Ultra"]
 
@@ -18,6 +19,11 @@ func _ready() -> void:
 	load_all()
 	_apply_rebinds()
 	apply_system()
+
+
+## Autoloads leave the tree after the game scene, so nothing is still reading the model templates.
+func _exit_tree() -> void:
+	Assets.clear_cache()
 
 
 func v(key: String) -> Variant:
