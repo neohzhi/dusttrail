@@ -27,8 +27,8 @@ const PEAK_SLIP := 0.14  # slip angle of peak side grip, rad
 const SLIDE_GRIP := 0.9  # share of the peak left when fully sliding
 const LONG_GRIP := 1.2  # drive/brake friction relative to side friction
 const LOW_RANGE_GRIP := 1.2
-const FRONT_GRIP := 0.96  # a little less front than rear grip: mild, safe understeer
-const REAR_GRIP := 1.04
+const FRONT_GRIP := 1.08  # sharp turn-in; the stability control below keeps the tail in line
+const REAR_GRIP := 1.14
 # tyre forces act this far below the centre of mass (wheel radii), not at road level. This sets body
 # lean, squat and dive, and keeps the rollover threshold far above anything the tyres can produce.
 const ROLL_ARM := 0.27
@@ -45,11 +45,13 @@ const COAST_DECEL := 0.8
 const PARK_SPEED := 1.5  # ground speed below which, with no drive input, the tyres hold the truck
 const HANDBRAKE_PARK_SPEED := 6.0
 # --- steering
-const STEER_IN_TIME := 0.22  # s from centre to the current lock: the wheel has weight
-const STEER_OUT_TIME := 0.12  # s to unwind or cross over
+const STEER_IN_TIME := 0.10  # s from centre to the current lock
+const STEER_OUT_TIME := 0.07  # s to unwind or cross over
+const CORNER_GRIP := 1.75  # extra side grip while the player steers: arcade turn-in that does not wash out
+const CORNER_RATE := 9.0  # how fast that grip comes and goes, per second
 # --- stability control (yaw, angular acceleration in rad/s^2)
 const ESC_OVERSTEER := 7.0
-const ESC_TURN_IN := 2.5
+const ESC_TURN_IN := 9.0
 const ESC_SLIP_LIMIT := 0.17  # rad of body slip before the limiter steps in
 const ESC_SLIP_GAIN := 16.0
 const ESC_MAX := 10.0
@@ -127,6 +129,7 @@ var _surface := 1.0  # average grip under the wheels
 var _heft := 1.0
 var _took_off := true  # latch the held inputs on the next airborne tick
 var _rear_k := 1.0
+var _corner_k := 1.0
 var _drift_armed := false
 var _drift_dir := 0.0
 var _drift_exit_t := 0.0
@@ -214,6 +217,7 @@ func reset() -> void:
 	drifting = false
 	contacts = 0
 	_rear_k = 1.0
+	_corner_k = 1.0
 	_drift_armed = false
 	_drift_dir = 0.0
 	_drift_exit_t = 0.0
@@ -343,12 +347,14 @@ func _suspension(xf: Transform3D) -> void:
 ## Largest useful steering angle: what the tyres can actually turn at this speed, plus a little
 ## slip. Full lock at low speed, a few degrees flat out, so a key press can never spin the truck.
 func _steer_limit(speed: float) -> float:
-	var grip_accel := _mu * _surface * _grip_upgrade * G * 0.9
+	var grip_accel := _mu * _surface * _grip_upgrade * G * 0.9 * CORNER_GRIP
 	var geometric := atan(_wheelbase * grip_accel / maxf(speed * speed, 1.0))
 	return minf(_max_steer * _steer_upgrade, geometric + PEAK_SLIP * 0.6)
 
 
 func _update_steering(delta: float) -> void:
+	var want_k := 1.0 if locked else lerpf(1.0, CORNER_GRIP, clampf(absf(steer), 0.0, 1.0))
+	_corner_k = move_toward(_corner_k, want_k, CORNER_RATE * delta)
 	var limit := _steer_limit(_speed)
 	var target := 0.0 if locked else -steer * limit
 	# counter-steer assist: the front wheels follow where the truck is really going
@@ -504,6 +510,7 @@ func _drive_wheel(delta: float, xf: Transform3D, w: Wheel, drive: float, decel: 
 		grip_load = _static_load + (grip_load - _static_load) * 0.6  # load sensitivity
 	var balance := FRONT_GRIP if w.front else REAR_GRIP * _rear_k
 	var mu := _mu * w.surface_grip * _grip_upgrade
+	var mu_side := mu * (1.0 if _drift_armed else _corner_k)
 
 	# along the wheel: drive, brakes, handbrake (rear only) and rolling resistance
 	var resist := decel * share * (1.2 if w.front else 0.8) + ROLLING * grip_load
@@ -516,7 +523,7 @@ func _drive_wheel(delta: float, xf: Transform3D, w: Wheel, drive: float, decel: 
 
 	# across the wheel: slip-angle curve inside a friction ellipse, never more than stops the slide
 	var alpha := atan2(absf(v_side), maxf(absf(v_long), 2.0))
-	var fy_max := mu * balance * grip_load * _tyre_curve(alpha) * sqrt(1.0 - 0.5 * used * used)
+	var fy_max := mu_side * balance * grip_load * _tyre_curve(alpha) * sqrt(1.0 - 0.5 * used * used)
 	var fy := -signf(v_side) * minf(fy_max, absf(v_side) * share / delta * 0.5)
 
 	_car.apply_force(f * fx, long_at)
@@ -561,7 +568,7 @@ func _stability(xf: Transform3D) -> void:
 				_car.apply_central_force(Vector3(v.x, 0, v.z).normalized() * _car.mass * push)
 		else:
 			var want := _fwd_speed * tan(steer_angle) / _wheelbase
-			var max_rate := _mu * _surface * _grip_upgrade * G / maxf(absf(_fwd_speed), 1.0)
+			var max_rate := _mu * _surface * _grip_upgrade * G * _corner_k / maxf(absf(_fwd_speed), 1.0)
 			want = clampf(want, -max_rate, max_rate)
 			var over := absf(yaw_rate) > absf(want) + 0.1
 			accel = (want - yaw_rate) * (ESC_OVERSTEER if over else ESC_TURN_IN)
@@ -592,6 +599,9 @@ func _air(delta: float, xf: Transform3D) -> void:
 	var roll := steer if air_control else 0.0
 	if _took_off:
 		_took_off = false
+		# leaving the ground mid-corner: shed most of the yaw spin so a jump never turns into a tumble
+		var spin_up := xf.basis.y
+		_car.angular_velocity -= spin_up * _car.angular_velocity.dot(spin_up) * 0.65
 		_latched_pitch = absf(pitch) > AIR_DEADZONE
 		_latched_roll = absf(roll) > AIR_DEADZONE
 	_latched_pitch = _latched_pitch and absf(pitch) > AIR_DEADZONE

@@ -9,6 +9,14 @@ uniform vec3 strata_col : source_color = vec3(0.36, 0.33, 0.31);
 uniform float water_level = -999.0;
 uniform float caustics = 0.0;
 uniform float lava = 0.0;
+// meadows: the ground takes the grass colours wherever blades grow, so near and far read as one field
+uniform sampler2D veg_mask : filter_linear, repeat_disable;
+uniform float world_half = 640.0;
+uniform float grid_n = 401.0;
+uniform vec4 grass_lo : source_color = vec4(0.2, 0.5, 0.15, 1.0);
+uniform vec4 grass_hi : source_color = vec4(0.5, 0.75, 0.2, 1.0);
+uniform vec4 grass_tip : source_color = vec4(0.8, 0.9, 0.35, 1.0);
+uniform vec4 bloom_col : source_color = vec4(1.0, 0.85, 0.2, 1.0);
 varying vec3 wpos;
 varying vec3 wnrm;
 varying vec4 wts; // ice, snow, mud, sand
@@ -22,6 +30,15 @@ float hash21(vec2 p) {
 	q.x += q.y * 1664525u; q.y += q.x * 1664525u;
 	q ^= q >> 16u;
 	return float((q.x ^ q.y) & 0xFFFFu) / 65535.0;
+}
+float hash12f(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+float gnoise(vec2 p) {   // the same noise as flora_ring.gdshader
+	vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash12f(i), hash12f(i + vec2(1.0, 0.0)), f.x), mix(hash12f(i + vec2(0.0, 1.0)), hash12f(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 vec2 hash22(vec2 p) { return vec2(hash21(p), hash21(p + 37.0)); }
 const mat2 ROT = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8));
@@ -71,9 +88,20 @@ void fragment() {
 	vec3 col = base * (0.66 + 0.66 * macro) * (0.82 + 0.36 * n1) * (0.80 + 0.40 * m1.r * m2.r * 2.0);
 	// secondary hue drift so large fields are never one flat colour
 	col = mix(col, col.gbr * 0.55 + col * 0.55, smoothstep(0.52, 0.78, m2.b) * 0.22 * (1.0 - snow) * (1.0 - ice));
+	vec4 veg = texture(veg_mask, (p + world_half) / (world_half * 2.0) * ((grid_n - 1.0) / grid_n) + 0.5 / grid_n);
+	float grassy = smoothstep(0.05, 0.75, veg.r) * (1.0 - road) * (1.0 - smoothstep(0.2, 0.4, slope));
+	if (grassy > 0.001) {
+		vec3 tone = mix(grass_lo.rgb, grass_hi.rgb, smoothstep(0.30, 0.72, gnoise(p * 0.021)));
+		tone = mix(tone, grass_tip.rgb, smoothstep(0.62, 0.90, gnoise(p * 0.11)) * 0.45);
+		tone *= mix(0.78, 1.02, smoothstep(20.0, 110.0, dist)) * (0.86 + 0.28 * m1.r) * (0.90 + 0.2 * n1);
+		// far away the flower patches show as drifts of colour
+		float drift = smoothstep(0.54, 0.78, gnoise(p * 0.055 + 13.7) * 0.7 + gnoise(p * 0.19 + 41.1) * 0.3 + veg.b * 0.22);
+		tone = mix(tone, bloom_col.rgb, drift * (0.18 + 0.5 * smoothstep(45.0, 90.0, dist)) * smoothstep(0.35, 0.75, gnoise(p * 0.9)));
+		col = mix(col, tone, grassy);
+	}
 	// pebbles and clumps
 	float peb = smoothstep(0.30, 0.75, m1.g) * mid_f;
-	col *= 1.0 - 0.24 * (1.0 - peb) * near_f * (1.0 - snow);
+	col *= 1.0 - 0.24 * (1.0 - peb) * near_f * (1.0 - snow) * (1.0 - grassy);
 	float rough = 0.86 + 0.24 * (m1.b - 0.5); float spec = 0.16;
 
 	// triplanar weights for steep faces

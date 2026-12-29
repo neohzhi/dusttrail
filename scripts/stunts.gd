@@ -15,7 +15,7 @@ const Fx := preload("res://scripts/fx.gd")
 const Maps := preload("res://scripts/maps.gd")
 
 const COIN_RESPAWN := 110.0
-const SAMPLE := 0.7        # spacing of set-piece footprint samples, m
+const SAMPLE := 1.4        # spacing of set-piece footprint samples, m
 const PASS_UNDER := 0.35   # a truck simply rolls over anything lower than this above the ground
 const PASS_OVER := 10.0    # and a jump never reaches anything higher than this
 
@@ -34,7 +34,8 @@ var _scan := 0
 var _rng := RandomNumberGenerator.new()
 var _pad_mat: ShaderMaterial
 var _ramp_mat: StandardMaterial3D
-var _blocked: Dictionary = {}   # 1 m ground cells (Vector2i) covered by a solid set piece
+var _blocked: Dictionary = {}   # 2 m ground cells (Vector2i) covered by a solid set piece
+var _blocked_near: Dictionary = {}
 
 
 func setup(w: Node3D) -> void:
@@ -83,15 +84,23 @@ func _mark_triangle(a: Vector3, b: Vector3, c: Vector3, ground: Dictionary) -> v
 		for j in steps + 1 - i:
 			var p := a + (b - a) * (float(i) / steps) + (c - a) * (float(j) / steps)
 			if p.y - floor_y > PASS_UNDER and p.y - floor_y < PASS_OVER:
-				_blocked[Vector2i(floori(p.x), floori(p.z))] = true
+				_blocked[Vector2i(floori(p.x * 0.5), floori(p.z * 0.5))] = true
+				_blocked_near[Vector2i(floori(p.x / 16.0), floori(p.z / 16.0))] = true
 
 
 func _near_set_piece(p: Vector3, r: float) -> bool:
-	var centre := Vector2i(floori(p.x), floori(p.z))
-	var reach := ceili(r)
+	var any := false    # coarse pass first: most of the map has no set piece at all
+	for i in range(floori((p.x - r - 1.0) / 16.0), floori((p.x + r + 1.0) / 16.0) + 1):
+		for j in range(floori((p.z - r - 1.0) / 16.0), floori((p.z + r + 1.0) / 16.0) + 1):
+			any = any or _blocked_near.has(Vector2i(i, j))
+	if not any:
+		return false
+	var centre := Vector2i(floori(p.x * 0.5), floori(p.z * 0.5))
+	var reach := ceili(r * 0.5)
+	var limit := (r + 1.0) * (r + 1.0)
 	for dx in range(-reach, reach + 1):
 		for dz in range(-reach, reach + 1):
-			if dx * dx + dz * dz <= r * r and _blocked.has(centre + Vector2i(dx, dz)):
+			if 4 * (dx * dx + dz * dz) <= limit and _blocked.has(centre + Vector2i(dx, dz)):
 				return true
 	return false
 

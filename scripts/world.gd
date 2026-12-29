@@ -50,16 +50,36 @@ const HALF := 640.0
 const CELLS := 400
 const K := 8  # checkpoints per lap (Net.CP_COUNT)
 
-var _noise := FastNoiseLite.new()
-var _zone := FastNoiseLite.new()
-var _dn := FastNoiseLite.new()
+const TerrainGen := preload("res://scripts/terrain_gen.gd")
+const Flora := preload("res://scripts/flora.gd")
+const Scenery := preload("res://scripts/scenery.gd")
+var _flora: Node3D
+var _terrain_mat: ShaderMaterial
+const ROAD_HALF := TerrainGen.ROAD_HALF
+var _sun_to := Vector3(0.4, 0.6, 0.4)
+
+
+## Tell the grade where the sun sits on screen, for the light shafts.
+func _update_sun_shafts() -> void:
+	var cam := get_viewport().get_camera_3d()
+	if _post == null or cam == null or not _post.visible:
+		return
+	var mat := _post.material as ShaderMaterial
+	var at := cam.global_position + _sun_to * 900.0
+	var amt := 0.0
+	if not cam.is_position_behind(at) and _map["water_kind"] != "lava":
+		amt = clampf((-cam.global_transform.basis.z).dot(_sun_to) * 1.8 - 0.5, 0.0, 1.0) * (0.35 if bool(_map["night"]) else 1.0)
+		mat.set_shader_parameter("sun_uv", cam.unproject_position(at) / get_viewport().get_visible_rect().size)
+		mat.set_shader_parameter("sun_tint", _map["sun"])
+	mat.set_shader_parameter("sun_amt", amt)
+var _tg: RefCounted          # terrain_gen.gd: heights, road, surfaces (generated off-thread and cached)
+var _spline: Array = []       # per gate k: PackedVector2Array of points on the road between gate k and k+1
 var _map: Dictionary = {}
 var water_level: float = -9999.0
 var _toast_label: Label
 var _sun: DirectionalLight3D
 var _env: Environment
 var _post: ColorRect
-var _grass_mmis: Array = []
 var _gauge: Control
 var _pause: Control
 var _bigmap: Control
@@ -218,22 +238,11 @@ func _with_tod(m: Dictionary) -> Dictionary:
 func _ready() -> void:
 	_map = _with_tod(Maps.get_map(Net.map_idx).duplicate())
 	water_level = float(_map["water"])
-	_noise.seed = Net.world_seed
-	_noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	_noise.frequency = float(_map["freq"]) * 0.62
-	_noise.fractal_octaves = mini(int(_map["oct"]), 3)
-	_noise.fractal_gain = 0.42
-	_zone.seed = Net.world_seed + 17
-	_zone.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	_zone.frequency = 0.011
-	_zone.fractal_octaves = 2
-	_dn.seed = Net.world_seed + 31
-	_dn.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	_dn.frequency = 0.07
-	_gen_cp_positions()
-	_plan_lake()
+	_tg = TerrainGen.obtain(Net.map_idx, Net.world_seed)
+	lake = _tg.lake
+	_spline = _tg.spline
+	_cp_pos = _tg.cp_pos.duplicate()
 	_aim_sun()
-	_build_road()
 	_build_environment()
 	_build_terrain()
 	_build_water()
@@ -244,6 +253,9 @@ func _ready() -> void:
 	vistas = Vistas.new()
 	add_child(vistas)
 	vistas.setup(self)
+	var scenery := Scenery.new()
+	add_child(scenery)
+	scenery.setup(self, bool(_map["night"]))
 	_build_props()
 	_stunts = Stunts.new()
 	add_child(_stunts)
@@ -261,6 +273,7 @@ func _ready() -> void:
 	photo = PhotoMode.new()
 	add_child(photo)
 	photo.setup(self)
+	_build_flora()
 	_first_run_tips()
 	_stunts.coin_collected.connect(_on_coin)
 	_stunts.pad_hit.connect(_on_pad)
@@ -309,28 +322,6 @@ func _exit_tree() -> void:
 	Settings.gov_level = 0
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
-## Terrain height WITHOUT the graded race road (smooth rolling hills: no creases, no 1 m bumps at wheel scale).
-func base_height(x: float, z: float) -> float:
-	var n: float = _noise.get_noise_2d(x, z)
-	var d := Vector2(x, z).length()
-	var flat := smoothstep(30.0, 150.0, d)
-	var sabs := sqrt(n * n + 0.03) - 0.173          # smooth |n| (a hard absf() made sharp ridge creases)
-	var h := (n * float(_map["amp"]) + sabs * float(_map["ridge"])) * flat
-	var ter: float = float(_map["terrace"])
-	if ter > 0.0:
-		var t := h / ter
-		var f := floorf(t)
-		h = (f + smoothstep(0.30, 0.70, t - f)) * ter
-	h += _dn.get_noise_2d(x, z) * 0.10 * flat          # a little surface texture, well below wheel size
-	var rim := smoothstep(HALF * 0.74, HALF * 0.97, d)
-	h += rim * rim * 90.0
-	if lake.z > 0.0:
-		var ld := Vector2(x - lake.x, z - lake.y).length()
-		if ld < lake.z * 1.45:
-			h = lerpf(h, water_level - 3.2, 1.0 - smoothstep(lake.z * 0.72, lake.z * 1.45, ld))
-	return h
-
-
 ## Turn the sun (or moon) to suit the hero view: side light from behind the camera by day, a moon hanging in frame
 ## at night, so the first photo spot is always lit like a postcard.
 func _aim_sun() -> void:
@@ -344,133 +335,8 @@ func _aim_sun() -> void:
 	_map["sun_rot"] = rot
 
 
-## Maps with open water (or lava) get a guaranteed lake beside the second road stretch, so the first hero view
-## always has a mirror in front of it.
-func _plan_lake() -> void:
-	if water_level < -100.0:
-		return
-	var a: Vector3 = _cp_pos[1]
-	var b: Vector3 = _cp_pos[2]
-	var mid := (a + b) * 0.5
-	var inward := -Vector2(mid.x, mid.z).normalized()
-	var c := Vector2(mid.x, mid.z) + inward * 82.0
-	lake = Vector3(c.x, c.y, 50.0)
-
-
 func height_at(x: float, z: float) -> float:
-	var h := base_height(x, z)
-	if _road_ready:
-		var rw := _road_lookup(x, z)
-		if rw.x > 0.0:
-			h = lerpf(h, rw.y, rw.x)
-	return h
-
-
-# ------------------------------------------------------------------ race road
-# A wide graded dirt road through every gate. It is rasterised once into a grid (weight + height) so height_at stays cheap.
-const RRES := 4.0
-const ROAD_HALF := 8.5       # metres from the centre line that are fully road
-const ROAD_BLEND := 22.0     # metres over which the road shoulder melts into the hills
-var _road_ready := false
-var _rn := 0
-var _road_w := PackedFloat32Array()
-var _road_h := PackedFloat32Array()
-var _spline: Array = []      # per gate k: PackedVector2Array of points on the road between gate k and k+1
-
-
-func _cr(p0: Vector2, p1: Vector2, p2: Vector2, p3: Vector2, t: float) -> Vector2:
-	var t2 := t * t
-	var t3 := t2 * t
-	return 0.5 * ((2.0 * p1) + (-p0 + p2) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
-
-
-func _build_road() -> void:
-	var seg_n := 56
-	var pts := PackedVector2Array()
-	for k in K:
-		var a: Vector3 = _cp_pos[(k - 1 + K) % K]
-		var b: Vector3 = _cp_pos[k]
-		var c: Vector3 = _cp_pos[(k + 1) % K]
-		var e: Vector3 = _cp_pos[(k + 2) % K]
-		var sp := PackedVector2Array()
-		for i in seg_n:
-			sp.append(_cr(Vector2(a.x, a.z), Vector2(b.x, b.z), Vector2(c.x, c.z), Vector2(e.x, e.z), float(i) / float(seg_n)))
-		sp.append(Vector2(c.x, c.z))
-		_spline.append(sp)
-		for i in seg_n:
-			pts.append(sp[i])
-	var m := pts.size()
-	var hh := PackedFloat32Array()
-	hh.resize(m)
-	for i in m:
-		hh[i] = base_height(pts[i].x, pts[i].y)
-	# low-pass the profile along the road (a long gentle grade instead of every little hill), three passes
-	for _pass in 3:
-		var tmp := hh.duplicate()
-		for i in m:
-			var acc := 0.0
-			for o in range(-6, 7):
-				acc += hh[posmod(i + o, m)]
-			tmp[i] = acc / 13.0
-		hh = tmp
-	for i in m:
-		hh[i] = maxf(hh[i], water_level + 1.4)
-	_rn = int(HALF * 2.0 / RRES) + 1
-	_road_w.resize(_rn * _rn)
-	_road_h.resize(_rn * _rn)
-	_road_w.fill(0.0)
-	var best := PackedFloat32Array()
-	best.resize(_rn * _rn)
-	best.fill(1e9)
-	var reach := ROAD_HALF + ROAD_BLEND
-	var cr := int(ceil(reach / RRES))
-	for i in m:
-		var q := pts[i]
-		var ci := int(round((q.x + HALF) / RRES))
-		var cj := int(round((q.y + HALF) / RRES))
-		for j in range(maxi(cj - cr, 0), mini(cj + cr, _rn - 1) + 1):
-			for ii in range(maxi(ci - cr, 0), mini(ci + cr, _rn - 1) + 1):
-				var gx := -HALF + ii * RRES
-				var gz := -HALF + j * RRES
-				var d := Vector2(gx - q.x, gz - q.y).length()
-				var idx := j * _rn + ii
-				if d < best[idx] and d < reach:
-					best[idx] = d
-					_road_w[idx] = 1.0 - smoothstep(ROAD_HALF, reach, d)
-					_road_h[idx] = hh[i]
-	_road_ready = true
-
-
-## (weight, height) of the road under (x, z), bilinear.
-func _road_lookup(x: float, z: float) -> Vector2:
-	var fx := (x + HALF) / RRES
-	var fz := (z + HALF) / RRES
-	if fx < 0.0 or fz < 0.0 or fx >= _rn - 1 or fz >= _rn - 1:
-		return Vector2.ZERO
-	var i := int(fx)
-	var j := int(fz)
-	var tx := fx - i
-	var tz := fz - j
-	var a := j * _rn + i
-	var w00 := _road_w[a]
-	var w10 := _road_w[a + 1]
-	var w01 := _road_w[a + _rn]
-	var w11 := _road_w[a + _rn + 1]
-	var w := lerpf(lerpf(w00, w10, tx), lerpf(w01, w11, tx), tz)
-	if w <= 0.0005:
-		return Vector2.ZERO
-	# weight the heights by their road weights so empty neighbour cells do not drag the road down
-	var h00 := _road_h[a]
-	var h10 := _road_h[a + 1]
-	var h01 := _road_h[a + _rn]
-	var h11 := _road_h[a + _rn + 1]
-	var k00 := w00 * (1.0 - tx) * (1.0 - tz)
-	var k10 := w10 * tx * (1.0 - tz)
-	var k01 := w01 * (1.0 - tx) * tz
-	var k11 := w11 * tx * tz
-	var ks := k00 + k10 + k01 + k11
-	var h := (h00 * k00 + h10 * k10 + h01 * k01 + h11 * k11) / maxf(ks, 0.00001)
-	return Vector2(w, h)
+	return _tg.height(x, z)
 
 
 ## Point `look` metres ahead on the road, for a driver heading to gate (p+1). Falls back to the gate itself.
@@ -506,9 +372,7 @@ func road_aim(pos: Vector3, p: int, look: float) -> Vector3:
 
 
 func road_weight(x: float, z: float) -> float:
-	if not _road_ready:
-		return 0.0
-	return _road_lookup(x, z).x
+	return _tg.road_lookup(x, z).x
 
 
 ## Position and travel direction on the road between gate k and k+1 (t 0..1).
@@ -522,67 +386,16 @@ func road_frame(k: int, t: float) -> Array:
 
 
 func _normal_y(x: float, z: float) -> float:
-	var st := 2.0
-	var hx := height_at(x + st, z) - height_at(x - st, z)
-	var hz := height_at(x, z + st) - height_at(x, z - st)
-	return Vector3(-hx, 2.0 * st, -hz).normalized().y
+	return _tg.normal_y(x, z)
 
 
 ## Which surface is at this spot (decides colour and grip).
 func _surface_from(x: float, z: float, h: float, ny: float) -> int:
-	var d := Vector2(x, z).length()
-	var zv: float = _zone.get_noise_2d(x, z)
-	var steep := ny < 0.80
-	if _road_ready and _road_lookup(x, z).x > 0.5:
-		return [Maps.DIRT, Maps.HARDPACK, Maps.GRAVEL, Maps.DIRT][int(_map["rule"])]
-	match int(_map["rule"]):
-		0:  # Highlands
-			if d < 40.0:
-				return Maps.GRASS
-			if steep:
-				return Maps.ROCK
-			if h > 26.0:
-				return Maps.SNOW
-			if h > 16.0:
-				return Maps.ROCK
-			if h < water_level + 2.2 or (zv > 0.30 and h < 8.0):
-				return Maps.MUD
-			return Maps.GRASS
-		1:  # Dunes
-			if d < 40.0:
-				return Maps.SAND
-			if steep and ny < 0.7:
-				return Maps.ROCK
-			if zv < -0.28:
-				return Maps.HARDPACK
-			if h < -5.0 and zv > 0.1:
-				return Maps.GRAVEL
-			return Maps.SAND
-		2:  # Snow Peaks
-			if d < 40.0:
-				return Maps.SNOW
-			if steep:
-				return Maps.ROCK
-			if h < -3.5:
-				return Maps.ICE
-			if zv > 0.4 and h < 8.0:
-				return Maps.MUD
-			return Maps.SNOW
-		_:  # Badlands
-			if d < 40.0:
-				return Maps.DIRT
-			if ny < 0.75:
-				return Maps.ROCK
-			if h < 2.5 and zv > -0.2:
-				return Maps.GRAVEL
-			if zv < -0.5:
-				return Maps.SAND
-			return Maps.DIRT
+	return _tg.surface_from(x, z, h, ny)
 
 
 func surface_at(x: float, z: float) -> int:
-	var h := height_at(x, z)
-	return _surface_from(x, z, h, _normal_y(x, z))
+	return _tg.surface_from(x, z, _tg.height(x, z), _tg.normal_y(x, z))
 
 
 func grip_at(p: Vector3) -> float:
@@ -617,25 +430,45 @@ func _gate_flat(x: float, z: float) -> bool:
 	return true
 
 
+const HASH_CELL := 24.0      # trees and exclusions are bucketed, so placement checks stay quick with a whole forest
+var _solid_hash: Dictionary = {}
+var _excl_hash: Dictionary = {}
+
+
+static func _bucket(grid: Dictionary, v: Vector3) -> void:
+	for i in range(floori((v.x - v.z) / HASH_CELL), floori((v.x + v.z) / HASH_CELL) + 1):
+		for j in range(floori((v.y - v.z) / HASH_CELL), floori((v.y + v.z) / HASH_CELL) + 1):
+			var key := Vector2i(i, j)
+			if not grid.has(key):
+				grid[key] = []
+			(grid[key] as Array).append(v)
+
+
+func add_solid(x: float, z: float, r: float) -> void:
+	_solid.append(Vector3(x, z, r))
+	_bucket(_solid_hash, Vector3(x, z, r))
+
+
 ## True when a tree / rock / pillar is within r metres of (x, z) on the ground plane.
 func props_near(x: float, z: float, r: float) -> bool:
-	for sv in _solid:
-		var q: Vector3 = sv
-		var dx := x - q.x
-		var dz := z - q.y
-		var rr := r + q.z
-		if dx * dx + dz * dz < rr * rr:
-			return true
+	for i in range(floori((x - r) / HASH_CELL), floori((x + r) / HASH_CELL) + 1):
+		for j in range(floori((z - r) / HASH_CELL), floori((z + r) / HASH_CELL) + 1):
+			for q: Vector3 in _solid_hash.get(Vector2i(i, j), []):
+				var dx := x - q.x
+				var dz := z - q.y
+				var rr := r + q.z
+				if dx * dx + dz * dz < rr * rr:
+					return true
 	return false
 
 
 func add_exclusion(x: float, z: float, r: float) -> void:
 	_excl.append(Vector3(x, z, r))
+	_bucket(_excl_hash, Vector3(x, z, r))
 
 
 func in_exclusion(x: float, z: float) -> bool:
-	for ev in _excl:
-		var q: Vector3 = ev
+	for q: Vector3 in _excl_hash.get(Vector2i(floori(x / HASH_CELL), floori(z / HASH_CELL)), []):
 		var dx := x - q.x
 		var dz := z - q.y
 		if dx * dx + dz * dz < q.z * q.z:
@@ -657,15 +490,22 @@ func _build_environment() -> void:
 	sm.shader = load("res://shaders/sky.gdshader")
 	var rot: Vector3 = _map["sun_rot"]
 	var sun_basis := Basis.from_euler(Vector3(deg_to_rad(rot.x), deg_to_rad(rot.y), deg_to_rad(rot.z)))
+	var night: bool = bool(_map["night"])
+	var lava: bool = _map["water_kind"] == "lava"
+	var sky_cols := sky_colors(_map)
 	sm.set_shader_parameter("top_col", _map["sky_top"])
+	sm.set_shader_parameter("mid_col", sky_cols[0])
 	sm.set_shader_parameter("hor_col", _map["sky_hor"])
+	sm.set_shader_parameter("cloud_lit", sky_cols[1])
+	sm.set_shader_parameter("cloud_shade", sky_cols[2])
+	sm.set_shader_parameter("rainbow", float(_map.get("rainbow", 0.0)))
+	sm.set_shader_parameter("noise_tex", _png_texture("res://art/sky/cloud_noise.png"))
 	sm.set_shader_parameter("gnd_col", (_map["fog"] as Color).darkened(0.4))
 	sm.set_shader_parameter("sun_dir", sun_basis.z)
+	_sun_to = sun_basis.z
 	sm.set_shader_parameter("sun_col", _map["sun"])
 	sm.set_shader_parameter("cloud_cover", float(_map.get("clouds", 0.45)))
-	var night: bool = bool(_map["night"])
 	sm.set_shader_parameter("night", 1.0 if night else 0.0)
-	sm.set_shader_parameter("ash", 0.8 if _map["water_kind"] == "lava" else 0.0)
 	sm.set_shader_parameter("aurora", 1.0 if night and int(_map["rule"]) == 2 else (0.35 if night else 0.0))
 	sky.sky_material = sm
 	sky.radiance_size = Sky.RADIANCE_SIZE_128
@@ -683,9 +523,13 @@ func _build_environment() -> void:
 		env.ambient_light_color = Color(0.72, 0.36, 0.27)
 		env.ambient_light_energy = 0.85
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = float(_map["exposure"]) * 1.05
-	env.tonemap_white = 1.0
+	# filmic keeps hues clean (the painted look), a touch of grade brings the colours up
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_exposure = float(_map["exposure"]) * 1.22
+	env.tonemap_white = 4.0
+	env.adjustment_enabled = true
+	env.adjustment_saturation = 0.96 if lava else 1.18
+	env.adjustment_contrast = 1.07
 	# emissive bloom: lamps, lava, crystals, lanterns, nitro flames and the low sun spill light
 	var glow: float = float(_map["glow"])
 	env.glow_enabled = true
@@ -698,10 +542,10 @@ func _build_environment() -> void:
 	env.set_glow_level(5, 0.7)
 	env.fog_enabled = true
 	env.fog_light_color = _map["fog"]
-	env.fog_density = float(_map["fog_d"])
+	env.fog_density = float(_map["fog_d"]) * 0.8
 	env.fog_sun_scatter = 0.0 if night else 0.22
-	env.fog_sky_affect = 0.2 if night else 0.18
-	env.fog_aerial_perspective = 0.35
+	env.fog_sky_affect = 0.0      # the sky draws its own horizon: fogging it again made a visible band
+	env.fog_aerial_perspective = 0.3 if lava else 0.78
 	env.fog_height = (water_level if water_level > -100.0 else -8.0) + 3.0
 	env.fog_height_density = 0.004      # a little mist lying in the hollows and over the water
 	if Settings.advanced_gfx():
@@ -739,6 +583,35 @@ func _build_environment() -> void:
 	get_viewport().msaa_3d = Settings.msaa()
 
 
+## [mid-sky, lit cloud, shaded cloud] derived from a map's palette.
+static func sky_colors(m: Dictionary) -> Array:
+	var top: Color = m["sky_top"]
+	var hor: Color = m["sky_hor"]
+	var sun: Color = m["sun"]
+	var mid := top.lerp(hor, 0.42)
+	mid.s = minf(mid.s * 1.18, 1.0)
+	if m["water_kind"] == "lava":
+		return [mid, Color(0.34, 0.14, 0.11), Color(0.09, 0.06, 0.08)]
+	if bool(m["night"]):
+		return [mid, Color(0.20, 0.28, 0.48), Color(0.05, 0.08, 0.18)]
+	var lit := Color(1.0, 1.0, 1.0).lerp(sun, 0.45)
+	var shade := mid.lerp(Color(1.0, 1.0, 1.0), 0.30).lerp(hor, 0.25)
+	return [mid, lit, shade]
+
+
+static var _png_cache: Dictionary = {}
+
+
+## A PNG from the project as a mip-mapped texture, without depending on the editor's import step.
+static func _png_texture(path: String) -> ImageTexture:
+	if not _png_cache.has(path):
+		var img := Image.new()
+		img.load_png_from_buffer(FileAccess.get_file_as_bytes(path))
+		img.generate_mipmaps()
+		_png_cache[path] = ImageTexture.create_from_image(img)
+	return _png_cache[path]
+
+
 const TERRAIN_CHUNKS := 10   # 10 x 10 meshes (frustum / distance culled); ONE trimesh collider for the whole ground
 
 
@@ -763,56 +636,6 @@ func _apply_shadow_quality() -> void:
 
 
 func _build_terrain() -> void:
-	var n := CELLS + 1
-	var step := HALF * 2.0 / CELLS
-	# heights once (each vertex used to cost 5 noise evaluations)
-	var hgrid := PackedFloat32Array()
-	hgrid.resize(n * n)
-	for j in n:
-		for i in n:
-			hgrid[j * n + i] = height_at(-HALF + i * step, -HALF + j * step)
-	var verts := PackedVector3Array()
-	var normals := PackedVector3Array()
-	var colors := PackedColorArray()
-	var uv := PackedVector2Array()
-	var uv2 := PackedVector2Array()
-	verts.resize(n * n)
-	normals.resize(n * n)
-	colors.resize(n * n)
-	uv.resize(n * n)
-	uv2.resize(n * n)
-	for j in n:
-		for i in n:
-			var x := -HALF + i * step
-			var z := -HALF + j * step
-			var h := hgrid[j * n + i]
-			var hxp := hgrid[j * n + i + 1] if i < n - 1 else height_at(x + step, z)
-			var hxm := hgrid[j * n + i - 1] if i > 0 else height_at(x - step, z)
-			var hzp := hgrid[(j + 1) * n + i] if j < n - 1 else height_at(x, z + step)
-			var hzm := hgrid[(j - 1) * n + i] if j > 0 else height_at(x, z - step)
-			var nrm := Vector3(-(hxp - hxm), 2.0 * step, -(hzp - hzm)).normalized()
-			var sid := _surface_from(x, z, h, nrm.y)
-			var c := _surf_color(sid)
-			c.a = road_weight(x, z)
-			var k := j * n + i
-			verts[k] = Vector3(x, h, z)
-			normals[k] = nrm
-			colors[k] = c
-			uv[k] = Vector2(1.0 if sid == Maps.ICE else 0.0, 1.0 if sid == Maps.SNOW else 0.0)
-			uv2[k] = Vector2(1.0 if sid == Maps.MUD else 0.0, 1.0 if sid == Maps.SAND else (0.5 if sid == Maps.GRAVEL else 0.0))
-	# baked ambient occlusion: how much higher the surroundings are than this vertex (hollows and gullies darken)
-	var aos := PackedFloat32Array()
-	aos.resize(n * n)
-	var offs := [Vector2i(-3, 0), Vector2i(3, 0), Vector2i(0, -3), Vector2i(0, 3), Vector2i(-7, -7), Vector2i(7, -7), Vector2i(-7, 7), Vector2i(7, 7)]
-	for j in n:
-		for i in n:
-			var h0 := hgrid[j * n + i]
-			var occ := 0.0
-			for o in offs:
-				var ov: Vector2i = o
-				var hh := hgrid[clampi(j + ov.y, 0, n - 1) * n + clampi(i + ov.x, 0, n - 1)]
-				occ += maxf(0.0, hh - h0) / (maxf(absf(ov.x), absf(ov.y)) * step)
-			aos[j * n + i] = clampf(1.0 - occ * 0.55, 0.45, 1.0)
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://shaders/terrain.gdshader")
 	mat.set_shader_parameter("normal_tex", GfxTex.normal_map())
@@ -823,69 +646,49 @@ func _build_terrain() -> void:
 	mat.set_shader_parameter("water_level", water_level)
 	mat.set_shader_parameter("caustics", 0.0 if _map["water_kind"] == "lava" or water_level < -100.0 else (1.0 if Net.map_idx == 7 else 0.55))
 	mat.set_shader_parameter("lava", 1.0 if _map["water_kind"] == "lava" else 0.0)
+	_terrain_mat = mat
 	var body := StaticBody3D.new()
 	body.name = "Terrain"
 	# --- visual chunks
 	var per := CELLS / TERRAIN_CHUNKS
-	for cj in TERRAIN_CHUNKS:
-		for ci in TERRAIN_CHUNKS:
-			var cv := PackedVector3Array()
-			var cn := PackedVector3Array()
-			var cc := PackedColorArray()
-			var cu := PackedVector2Array()
-			var cu2 := PackedVector2Array()
-			var cidx := PackedInt32Array()
-			var cao := PackedFloat32Array()
-			var w := per + 1
-			for j in w:
-				for i in w:
-					var k := (cj * per + j) * n + (ci * per + i)
-					cv.append(verts[k])
-					cn.append(normals[k])
-					cc.append(colors[k])
-					cu.append(uv[k])
-					cu2.append(uv2[k])
-					cao.append(aos[k])
-			for j in per:
-				for i in per:
-					var a := j * w + i
-					var b := a + 1
-					var c2 := a + w
-					var d := c2 + 1
-					cidx.append_array([a, b, c2, b, d, c2])
-			var arr := []
-			arr.resize(Mesh.ARRAY_MAX)
-			arr[Mesh.ARRAY_VERTEX] = cv
-			arr[Mesh.ARRAY_NORMAL] = cn
-			arr[Mesh.ARRAY_COLOR] = cc
-			arr[Mesh.ARRAY_TEX_UV] = cu
-			arr[Mesh.ARRAY_TEX_UV2] = cu2
-			arr[Mesh.ARRAY_INDEX] = cidx
-			arr[Mesh.ARRAY_CUSTOM0] = cao
-			var cm := ArrayMesh.new()
-			cm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr, [], {}, Mesh.ARRAY_CUSTOM_R_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
-			cm.surface_set_material(0, mat)
-			var mi := MeshInstance3D.new()
-			mi.mesh = cm
-			mi.visibility_range_end = 0.0
-			body.add_child(mi)
-	# --- one collider from the full-resolution surface (same triangles as before)
-	var idx := PackedInt32Array()
-	for j in CELLS:
-		for i in CELLS:
-			var a := j * n + i
-			var b := a + 1
-			var c2 := a + n
-			var d := c2 + 1
-			idx.append_array([a, b, c2, b, d, c2])
-	var full := []
-	full.resize(Mesh.ARRAY_MAX)
-	full[Mesh.ARRAY_VERTEX] = verts
-	full[Mesh.ARRAY_INDEX] = idx
-	var fm := ArrayMesh.new()
-	fm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, full)
+	var w := per + 1
+	var cidx := PackedInt32Array()
+	cidx.resize(per * per * 6)
+	var t := 0
+	for j in per:
+		for i in per:
+			var q := j * w + i
+			for v: int in [q, q + 1, q + w, q + 1, q + w + 1, q + w]:
+				cidx[t] = v
+				t += 1
+	for c: Array in _tg.chunks:
+		var arr := []
+		arr.resize(Mesh.ARRAY_MAX)
+		arr[Mesh.ARRAY_VERTEX] = c[0]
+		arr[Mesh.ARRAY_NORMAL] = c[1]
+		arr[Mesh.ARRAY_COLOR] = c[2]
+		arr[Mesh.ARRAY_TEX_UV] = c[3]
+		arr[Mesh.ARRAY_TEX_UV2] = c[4]
+		arr[Mesh.ARRAY_INDEX] = cidx
+		arr[Mesh.ARRAY_CUSTOM0] = c[5]
+		var cm := ArrayMesh.new()
+		cm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr, [], {}, Mesh.ARRAY_CUSTOM_R_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
+		cm.surface_set_material(0, mat)
+		var mi := MeshInstance3D.new()
+		mi.mesh = cm
+		body.add_child(mi)
+	# --- one height-field collider over the same grid (Godot wants uniform scale: heights are stored in cells)
+	var hm := HeightMapShape3D.new()
+	hm.map_width = TerrainGen.N
+	hm.map_depth = TerrainGen.N
+	var cells := PackedFloat32Array()
+	cells.resize(_tg.grid.size())
+	for i in cells.size():
+		cells[i] = _tg.grid[i] / TerrainGen.STEP
+	hm.map_data = cells
 	var cs := CollisionShape3D.new()
-	cs.shape = fm.create_trimesh_shape()
+	cs.shape = hm
+	cs.scale = Vector3.ONE * TerrainGen.STEP
 	body.add_child(cs)
 	var pm := PhysicsMaterial.new()
 	pm.friction = 1.0
@@ -896,13 +699,7 @@ func _build_terrain() -> void:
 ## Water depth (metres below the surface, negative = dry land) baked from the height function: lets the water shader draw
 ## shoreline foam, a soft edge and depth colour without reading the depth buffer (identical on every renderer).
 func _water_depth_texture() -> ImageTexture:
-	var res := 384
-	var img := Image.create(res, res, false, Image.FORMAT_RF)
-	for j in res:
-		for i in res:
-			var x := (float(i) + 0.5) / res * HALF * 2.0 - HALF
-			var z := (float(j) + 0.5) / res * HALF * 2.0 - HALF
-			img.set_pixel(i, j, Color(water_level - height_at(x, z), 0, 0, 1))
+	var img := Image.create_from_data(TerrainGen.DEPTH_PX, TerrainGen.DEPTH_PX, false, Image.FORMAT_RF, _tg.depth_rf)
 	return ImageTexture.create_from_image(img)
 
 
@@ -917,6 +714,8 @@ func _build_water() -> void:
 	var lava: bool = _map["water_kind"] == "lava"
 	m.shader = load("res://shaders/lava.gdshader" if lava else "res://shaders/water.gdshader")
 	m.set_shader_parameter("depthmap", _water_depth_texture())
+	m.set_shader_parameter("sun_dir", _sun_to)
+	m.set_shader_parameter("sun_col", _map["sun"])
 	m.set_shader_parameter("extent", HALF * 2.0)
 	m.set_shader_parameter("mask_tex", GfxTex.mask())
 	mi.material_override = m
@@ -993,9 +792,9 @@ func _build_props() -> void:
 	var snowy: bool = (kind == "snowpine")
 	var flo_lo: Color = flora["lo"]
 	var flo_hi: Color = flora["hi"]
-	var rock_mat := Assets.prop_material((rock_base * 0.62).clamp(), (rock_base * 1.45).clamp(), rock_top, Color(0.2, 0.15, 0.1), 0.85 if kind != "pillar" else 0.55)
+	var rock_mat := Assets.rock_material((rock_base * 0.62).clamp(), (rock_base * 1.45).clamp(), rock_top, 0.85 if kind != "pillar" else 0.55)
 	var tree_mat := Assets.prop_material(flo_lo, flo_hi, flora["top"], flora["bark"], 0.95 if snowy else 0.0, 0.9, 0.07 if (kind == "pine" or snowy) else 0.0, 1.0, true)
-	var pill_mat := Assets.prop_material((rock_base * 0.62).clamp(), (rock_base * 1.45).clamp(), rock_top, Color(0.2, 0.15, 0.1), 0.6)
+	var pill_mat := Assets.rock_material((rock_base * 0.62).clamp(), (rock_base * 1.45).clamp(), rock_top, 0.6)
 	var dead_mat := Assets.prop_material(Color(0.2, 0.17, 0.14), Color(0.5, 0.44, 0.38), Color(0.6, 0.58, 0.55), Color(0.28, 0.22, 0.17), 0.0, 0.95)
 	var oak_mat := Assets.prop_material((flo_lo * 1.5 + Color(0.02, 0.04, 0.0)).clamp(), flo_hi.lerp(Color(0.52, 0.62, 0.16), 0.4), Color(0.9, 0.8, 0.3), Color(0.30, 0.21, 0.14), 0.0, 0.9, 0.05, 1.0, true)
 	var birch_mat := Assets.prop_material((flo_lo * 1.6 + Color(0.04, 0.06, 0.0)).clamp(), flo_hi.lerp(Color(0.62, 0.7, 0.2), 0.5), Color(0.9, 0.8, 0.3), Color(0.2, 0.2, 0.2), 0.0, 0.9, 0.06, 1.0, true, Color(0.9, 0.9, 0.86))
@@ -1026,8 +825,26 @@ func _build_props() -> void:
 		"palm":
 			pools.append([Assets.meshes("acacias"), "acacia", 0.35, 0.32, 3.0, Vector2(0.9, 1.4)])
 			pools.append([Assets.meshes("oaks"), "oak", 0.30, 0.42, 3.0, Vector2(0.7, 1.1)])
+	var leafy: Array = Assets.meshes("flora_leafy")
+	var cherry: Array = Assets.meshes("flora_cherry")
+	var pines: Array = Assets.meshes("flora_pine")
+	var leafy_p := [leafy, "leafy", 0.42, 0.34, 3.0, Vector2(0.85, 1.35)]
+	var cherry_p := [cherry, "cherry", 0.10, 0.34, 2.6, Vector2(0.85, 1.3)]
+	var pine_p := [pines, "fpine", 0.48, 0.32, 3.4, Vector2(0.85, 1.5)]
+	match kind:
+		"pine": pools = [pine_p, leafy_p, cherry_p]
+		"snowpine": pools = [pine_p]
+		"sakura":
+			cherry_p[2] = 0.60
+			leafy_p[2] = 0.20
+			pine_p[2] = 0.20
+			pools = [cherry_p, leafy_p, pine_p]
+		"palm": pools = [pools[0], leafy_p]
+		"pillar":
+			leafy_p[2] = 0.5
+			pools = [pools[0], leafy_p]
 	if not dead_meshes.is_empty():
-		pools.append([dead_meshes, "dead", 0.10, 0.3, 3.4, Vector2(0.9, 1.5)])
+		pools.append([dead_meshes, "dead", 0.04, 0.3, 3.4, Vector2(0.9, 1.5)])
 	var pool_total := 0.0
 	for pl in pools:
 		if not (pl[0] as Array).is_empty():
@@ -1035,7 +852,7 @@ func _build_props() -> void:
 	var batches: Dictionary = {}
 	var rock_shapes: Array = []
 	for m in rock_meshes:
-		rock_shapes.append((m as Mesh).create_convex_shape(true, true))
+		rock_shapes.append(Assets.hull(m as Mesh))
 	for i in int(_map["rocks"]):
 		var p := _rand_spot(rng, 28.0, HALF * 0.7)
 		var s := rng.randf_range(0.8, 3.2)
@@ -1058,7 +875,7 @@ func _build_props() -> void:
 		add_child(body)
 		_batch_add(batches, "rock", vi, rock_meshes[vi], Transform3D(body.basis * Basis.from_scale(Vector3(s, s * ys, s)), body.position))
 		body.set_meta("label", "Rock")
-		_solid.append(Vector3(p.x, p.z, 1.5 * s))
+		add_solid(p.x, p.z, 1.5 * s)
 		_anchors.append({"pos": p + Vector3(0, 0.8 * s, 0), "label": "Rock", "body": body})
 	var label := "Tree"
 	match kind:
@@ -1066,8 +883,17 @@ func _build_props() -> void:
 		"pillar": label = "Pillar"
 		"palm": label = "Palm"
 		"sakura": label = "Cherry tree"
-	for i in int(_map["trees"]):
-		var p := _rand_spot(rng, 30.0, HALF * 0.75)
+	var groves := FastNoiseLite.new()
+	groves.seed = Net.world_seed + 313
+	groves.frequency = 0.011
+	var lush := 1.0 if kind == "cactus" or kind == "volcanic" or kind == "pillar" else 1.75
+	for i in int(float(_map["trees"]) * lush):
+		var p := _rand_spot(rng, 30.0, HALF * 0.80)
+		# gather into groves: keep the leafiest of a few candidate spots
+		for _k in 2:
+			var q := _rand_spot(rng, 30.0, HALF * 0.80)
+			if q != Vector3.INF and (p == Vector3.INF or groves.get_noise_2d(q.x, q.z) > groves.get_noise_2d(p.x, p.z)):
+				p = q
 		var pick := rng.randf() * pool_total
 		var pool: Array = pools[0]
 		for pl in pools:
@@ -1105,11 +931,16 @@ func _build_props() -> void:
 			"birch": nm = "Birch"
 			"acacia": nm = "Acacia"
 			"juni": nm = "Juniper"
+			"leafy": nm = "Oak"
+			"cherry": nm = "Cherry tree"
+			"fpine": nm = "Pine"
 			"dead": nm = "Dead tree"
 		body.set_meta("label", nm)
-		_solid.append(Vector3(p.x, p.z, (2.4 if kind == "pillar" else (1.3 if kind == "cactus" else 2.2)) * s))
+		add_solid(p.x, p.z, (2.4 if kind == "pillar" else (1.3 if kind == "cactus" else 2.2)) * s)
 		_anchors.append({"pos": p + Vector3(0, 1.2 * s, 0), "label": nm, "body": body})
 	var mats := {"rock": rock_mat, "tree": tree_mat, "pillar": pill_mat, "dead": dead_mat, "oak": oak_mat, "birch": birch_mat, "acacia": acacia_mat, "juni": juni_mat}
+	for key: String in ["leafy", "cherry", "fpine"]:
+		mats[key] = Flora.tree_material(Net.map_idx, key)
 	for key in batches.keys():
 		var b: Dictionary = batches[key]
 		var xfs: Array = b["xf"]
@@ -1161,7 +992,7 @@ func _build_props_legacy() -> void:
 		add_child(body)
 		_batch_add(batches, "rock", vi, rocks[vi], body.transform)
 		body.set_meta("label", "Rock")
-		_solid.append(Vector3(p.x, p.z, 1.5 * s))
+		add_solid(p.x, p.z, 1.5 * s)
 		_anchors.append({"pos": p + Vector3(0, 0.8 * s, 0), "label": "Rock", "body": body})
 	var label := "Tree"
 	var variants: Array = []
@@ -1208,7 +1039,7 @@ func _build_props_legacy() -> void:
 		if var_arr[1] != null:
 			_batch_add(batches, "trunk", vi, var_arr[1], body.transform)
 		body.set_meta("label", label)
-		_solid.append(Vector3(p.x, p.z, (2.4 if kind == "pillar" else (1.3 if kind == "cactus" else 2.2)) * s))
+		add_solid(p.x, p.z, (2.4 if kind == "pillar" else (1.3 if kind == "cactus" else 2.2)) * s)
 		_anchors.append({"pos": p + Vector3(0, 1.2 * s, 0), "label": label, "body": body})
 	_flush_batches(batches, trunk_mat)
 
@@ -1348,17 +1179,6 @@ func _build_detail() -> void:
 	for v in 3:
 		pebbles.append(MeshKit.rock(rng, 0.22, 0.3, Vector3(1, 0.6, 1), _map["rock_top"], 0, rock_base))
 	_scatter(rng, pebbles, 520, 6.0, 1.6, 0.5, 0.02, false)
-	# flowers on the meadows
-	if Net.map_idx in [0, 4, 7]:
-		var fl: Array = []
-		var petals: Array = [Color(0.95, 0.95, 0.9), Color(0.98, 0.85, 0.25), Color(0.9, 0.4, 0.55), Color(0.55, 0.5, 0.9)]
-		if Net.map_idx == 4:
-			petals = [Color(1.0, 0.75, 0.85), Color(1.0, 0.55, 0.72), Color(0.98, 0.96, 0.98), Color(0.8, 0.6, 0.95)]
-		for c in petals:
-			fl.append(MeshKit.rock(rng, 0.09, 0.2, Vector3(1, 0.7, 1), c, 0, c))
-		_scatter(rng, fl, 1600 if Net.map_idx == 4 else 800, 6.0, 1.0, 1.0, 0.14, Net.map_idx == 0)
-	_build_grass(rng)
-
 
 func _scatter(rng: RandomNumberGenerator, meshes: Array, n: int, rmin: float, smax: float, smin: float, lift: float, only_grass: bool, mat: Material = null) -> void:
 	var per: Array = []
@@ -1394,63 +1214,23 @@ func _scatter(rng: RandomNumberGenerator, meshes: Array, n: int, rmin: float, sm
 		add_child(mmi)
 
 
-## Wind-swaying grass, chunked so far chunks are culled by distance.
-func _build_grass(rng: RandomNumberGenerator) -> void:
-	var gm := ShaderMaterial.new()
-	gm.shader = load("res://shaders/grass.gdshader")
-	gm.set_shader_parameter("rim_col", (_map["sun"] as Color))
-	gm.set_shader_parameter("glow", 0.5 if _map["water_kind"] == "lava" else 0.0)
-	var gb: Color = _map["grass_base"]
-	var gt: Color = _map["grass_tip"]
-	var tufts: Array = [MeshKit.grass_tuft(rng, gb, gt, 8), MeshKit.grass_tuft(rng, gb, gt, 6), MeshKit.grass_tuft(rng, gb, gt, 10)]
-	var ok: Array = _map["grass_ok"]
-	var chunk := 96.0
-	var nch := int(HALF * 2.0 / chunk)
-	var buckets := {}
-	var total := int(_map["grass_n"])
-	for i in total:
-		var x := rng.randf_range(-HALF * 0.92, HALF * 0.92)
-		var z := rng.randf_range(-HALF * 0.92, HALF * 0.92)
-		var vi := rng.randi_range(0, 2)
-		var sc := rng.randf_range(0.8, 1.7)
-		var yaw := rng.randf() * TAU
-		var shade := rng.randf_range(0.8, 1.15)
-		var h := height_at(x, z)
-		if h < water_level + 0.4 or in_exclusion(x, z):
-			continue
-		var ny := _normal_y(x, z)
-		if ny < 0.8 or not ok.has(_surface_from(x, z, h, ny)):
-			continue
-		var key := Vector3i(int((x + HALF) / chunk), int((z + HALF) / chunk), vi)
-		if not buckets.has(key):
-			buckets[key] = []
-		(buckets[key] as Array).append([Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(sc, sc * rng.randf_range(0.8, 1.3), sc)), Vector3(x, h - 0.03, z)), Color(shade, shade, shade)])
-	for key in buckets.keys():
-		var arr: Array = buckets[key]
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.use_colors = true
-		mm.mesh = tufts[(key as Vector3i).z]
-		mm.instance_count = arr.size()
-		for k in arr.size():
-			mm.set_instance_transform(k, arr[k][0])
-			mm.set_instance_color(k, arr[k][1])
-		var mmi := MultiMeshInstance3D.new()
-		mmi.multimesh = mm
-		mmi.material_override = gm
-		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mmi.visibility_range_end = 125.0
-		mmi.layers = Reflection.LAYER_GRASS
-		add_child(mmi)
-		_grass_mmis.append(mmi)
+## Grass and flower rings; built last, when every ramp, pad and landmark has claimed its ground.
+func _build_flora() -> void:
+	var mask: ImageTexture = Flora.mask_texture(_tg, _excl, float(Flora.LOOK[Net.map_idx].get("density", 1.0)))
+	var cols: Array = Flora.colors(Net.map_idx)
+	for i in 3:
+		_terrain_mat.set_shader_parameter(["grass_lo", "grass_hi", "grass_tip"][i], cols[i])
+	_terrain_mat.set_shader_parameter("bloom_col", cols[3])
+	_terrain_mat.set_shader_parameter("veg_mask", mask)
+	_flora = Flora.new()
+	add_child(_flora)
+	_flora.setup(self, _tg, mask)
 	_apply_grass_density()
 
 
 func _apply_grass_density() -> void:
-	var dens := clampf(Settings.grass_density() * [1.0, 0.7, 0.45, 0.25][Settings.gov_level], 0.0, 1.0)
-	for m in _grass_mmis:
-		var mm: MultiMesh = (m as MultiMeshInstance3D).multimesh
-		mm.visible_instance_count = int(mm.instance_count * dens)
+	if _flora != null:
+		_flora.set_density(Settings.grass_density() * [1.0, 0.7, 0.45, 0.25][Settings.gov_level])
 
 
 func _on_settings_changed() -> void:
@@ -1564,24 +1344,6 @@ func _build_beacons() -> void:
 		tag.position = pos + Vector3(0, 76.0, 0)
 		_beacon_root.add_child(tag)
 		_beacon_nodes.append(mi)
-
-
-func _gen_cp_positions() -> void:
-	# Gates sit on a wide, irregular loop: 280-520 m between neighbours (the old map had them ~90 m apart).
-	var rng := RandomNumberGenerator.new()
-	rng.seed = Net.world_seed + 555
-	var a0 := rng.randf() * TAU
-	for k in K:
-		var pos := Vector3.ZERO
-		for _try in 60:
-			var a := a0 + k * TAU / K + rng.randf_range(-0.16, 0.16)
-			var r := HALF * rng.randf_range(0.40, 0.80)
-			var x := cos(a) * r
-			var z := sin(a) * r
-			pos = Vector3(x, base_height(x, z), z)
-			if _valid_spot(x, z) and _gate_flat(x, z):
-				break
-		_cp_pos.append(pos)
 
 
 func _checker_texture() -> ImageTexture:
@@ -3035,6 +2797,7 @@ func _rank_list() -> Array:
 
 
 func _process(delta: float) -> void:
+	_update_sun_shafts()
 	if not Net.in_game:
 		return
 	var st: String = Net.race["state"]
@@ -3527,23 +3290,7 @@ func debug_view_beacon(back: float = 26.0) -> void:
 
 
 func _build_map_texture() -> ImageTexture:
-	var n := 256
-	var img := Image.create(n, n, false, Image.FORMAT_RGB8)
-	var light := Vector3(-0.5, 0.8, -0.3).normalized()
-	for j in n:
-		for i in n:
-			var x := (float(i) / (n - 1) * 2.0 - 1.0) * HALF
-			var z := (float(j) / (n - 1) * 2.0 - 1.0) * HALF
-			var h := height_at(x, z)
-			var st := 4.0
-			var nrm := Vector3(-(height_at(x + st, z) - height_at(x - st, z)), 2.0 * st, -(height_at(x, z + st) - height_at(x, z - st))).normalized()
-			var c := _surf_color(_surface_from(x, z, h, nrm.y))
-			if h < water_level:
-				c = Color(0.15, 0.32, 0.45)
-			var shade := clampf(0.55 + 0.7 * nrm.dot(light), 0.35, 1.15)
-			c = Color(c.r * shade, c.g * shade, c.b * shade, 1.0)
-			c = c.lerp(Color(0.08, 0.09, 0.11), smoothstep(HALF * 0.78, HALF * 1.0, Vector2(x, z).length()))
-			img.set_pixel(i, j, c)
+	var img := Image.create_from_data(TerrainGen.MAP_PX, TerrainGen.MAP_PX, false, Image.FORMAT_RGB8, _tg.minimap_rgb)
 	return ImageTexture.create_from_image(img)
 
 

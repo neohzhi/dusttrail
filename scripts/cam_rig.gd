@@ -150,7 +150,7 @@ func _update_cam(delta: float) -> void:
 	var flat := car.global_transform.basis.z
 	flat.y = 0.0
 	if flat.length() > 0.25:
-		_cur_yaw = lerp_angle(_cur_yaw, target_yaw, 1.0 - exp(-delta * 5.0))
+		_cur_yaw = lerp_angle(_cur_yaw, target_yaw, 1.0 - exp(-delta * 7.5))
 
 	var want_fov: float = float(m["fov"]) + float(Settings.v("fov")) + clampf(car.speed_kmh / 90.0, 0.0, 1.0) * 7.0 + (5.0 if car.boosting else 0.0)
 	_fov_cur = lerpf(_fov_cur, want_fov, 1.0 - exp(-delta * 4.0))

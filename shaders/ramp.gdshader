@@ -22,7 +22,7 @@ void fragment() {
 	float bolt = 1.0 - smoothstep(0.045, 0.06, length(vec2(abs(abs(lp.x) - ramp_wid * 0.42), (fract(uv.y / 0.55) - 0.5) * 0.55)));
 	col = mix(col, vec3(0.55, 0.57, 0.62), bolt); metal = bolt * 0.9;
 	if (deck) {
-		float c = fract((lp.z - abs(lp.x) * 0.55) / 3.2);
+		float c = fract((lp.z + abs(lp.x) * 0.55) / 3.2);
 		float chev = step(c, 0.22) * step(abs(lp.x), ramp_wid * 0.30) * step(1.2, lp.z) * step(lp.z, ramp_len - 1.6);
 		col = mix(col, vec3(0.95, 0.62, 0.05) * (0.75 + 0.35 * m.r), chev * smoothstep(0.15, 0.45, m.r + 0.2));
 		float edge = step(ramp_wid * 0.5 - 0.45, abs(lp.x));

@@ -209,7 +209,7 @@ func _model(file: String, pos: Vector3, yaw: float, s: float = 1.0, swap: Dictio
 
 func _rock_mat(glow: float = 0.0, detail: float = 1.0) -> ShaderMaterial:
 	var rc: Color = _map["rock_col"]
-	var m := Assets.prop_material((rc * 0.62).clamp(), (rc * 1.4).clamp(), _map["rock_top"], Color(0.2, 0.15, 0.1), 0.9)
+	var m := Assets.rock_material((rc * 0.62).clamp(), (rc * 1.4).clamp(), _map["rock_top"], 0.9)
 	m.set_shader_parameter("glow", glow)
 	m.set_shader_parameter("detail", detail)
 	return m
@@ -738,12 +738,18 @@ func _backdrop(style: String, peak_dir: Vector3) -> void:
 	mat.shader = load("res://shaders/backdrop.gdshader")
 	mat.set_shader_parameter("sun_dir", sd)
 	mat.set_shader_parameter("sun_col", _map["sun"] if not _map["night"] else Color(0.40, 0.52, 0.85))
-	mat.set_shader_parameter("haze", _map["sky_hor"])
+	var sky_cols: Array = world.sky_colors(_map)
+	mat.set_shader_parameter("mid_col", sky_cols[0])
+	mat.set_shader_parameter("hor_col", _map["sky_hor"])
+	if style in ["alps", "fjord"]:
+		mat.set_shader_parameter("snow_line", 128.0)
+		mat.set_shader_parameter("snow_col", peak)
 	mat.set_shader_parameter("shade", (_map["sky_top"] as Color).lerp(Color(0.5, 0.55, 0.65), 0.35))
-	mat.set_shader_parameter("haze_amt", 0.30 if _map["night"] else 0.42)
+	mat.set_shader_parameter("haze_amt", 0.24 if _map["night"] else 0.34)
 	mat.set_shader_parameter("mask_tex", GfxTex.mask())
-	var seg := 220
-	var rings := 16
+	var seg := 480
+	var rings := 22
+	var near_pts: Array = []
 	# two ranges give depth: a near, darker one and a taller one behind it
 	for layer in [[800.0, 990.0, 0.55, 0.0], [960.0, 1240.0, 1.0, 1.7]]:
 		var st := SurfaceTool.new()
@@ -755,34 +761,38 @@ func _backdrop(style: String, peak_dir: Vector3) -> void:
 				var a := TAU * i / seg
 				var r: float = lerpf(layer[0], layer[1], t) + noise.get_noise_2d(i * 9.0, j * 31.0) * 26.0
 				var h := _ridge(noise, a + float(layer[3]), style, t) * float(layer[2])
+				if style != "dunes" and style != "mesa":
+					# crags and gullies: ridged detail that grows with height
+					var c1 := 1.0 - absf(noise.get_noise_2d(cos(a) * 2100.0 + t * 300.0, sin(a) * 2100.0))
+					h += (c1 * c1 - 0.6) * minf(h, 150.0) * 0.22 * sin(t * PI)
 				pts.append(Vector3(cos(a) * r, h - 14.0, sin(a) * r))
 		var cols: Array = []
 		for p in pts:
 			var v: Vector3 = p
 			var k := smoothstep(20.0, 80.0, v.y)
 			var c := low.lerp(rock, k)
-			var cap_h: float = 135.0 + noise.get_noise_2d(v.x * 2.0, v.z * 2.0) * 45.0
-			if style in ["alps", "fjord"]:
-				c = c.lerp(peak, smoothstep(cap_h - 12.0, cap_h + 14.0, v.y))
-			elif style == "mesa":
+			if style == "mesa":
 				c = c.lerp(peak, 0.55 * (0.5 + 0.5 * sin(v.y * 0.19)))
 			elif style == "dunes":
 				c = rock.lerp(peak, smoothstep(20.0, 100.0, v.y))
 			elif style == "karst":
 				c = low.lerp(peak, smoothstep(30.0, 90.0, v.y)).lerp(rock, smoothstep(120.0, 170.0, v.y))
 			cols.append(c)
+		for i in pts.size():
+			st.set_color(cols[i])
+			st.add_vertex(pts[i])
 		for j in rings:
 			for i in seg:
 				var a := j * seg + i
 				var b := j * seg + (i + 1) % seg
-				var c2 := a + seg
-				var d := b + seg
-				for k in [a, c2, b, b, c2, d]:
-					st.set_smooth_group(-1)
-					st.set_color(cols[k])
-					st.add_vertex(pts[k])
+				for k: int in [a, a + seg, b, b, a + seg, b + seg]:
+					st.add_index(k)
 		st.generate_normals()
+		if near_pts.is_empty():
+			near_pts = pts
 		_mesh(st.commit(), mat, Transform3D.IDENTITY, false)
+	if style in ["alps", "fjord", "fuji", "karst"]:
+		_far_forest(mat, near_pts, seg, rings, low)
 	if style == "fuji":
 		_cone(mat, peak_dir * 1050.0, 540.0, 410.0, Color(0.30, 0.31, 0.50), peak, 0.0)
 	elif style == "volcano":
@@ -791,6 +801,53 @@ func _backdrop(style: String, peak_dir: Vector3) -> void:
 		var top := at + Vector3(0, 320.0, 0)
 		_mist(top, Vector3(24, 6, 24), 60, 46.0, Color(0.16, 0.11, 0.11, 0.55), 17.0)
 		_mist(top, Vector3(20, 2, 20), 50, 3.0, Color(1.0, 0.45, 0.08, 0.95), 26.0)
+
+
+## Thousands of small conifers on the near range: one draw call that turns bare slopes into forest.
+func _far_forest(mat: Material, pts: Array, seg: int, rings: int, low: Color) -> void:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var sides := 5
+	for tier in [[0.0, 0.34, 0.62], [0.30, 0.25, 1.0]]:
+		for i in sides:
+			var a0 := TAU * i / sides
+			var a1 := TAU * (i + 1) / sides
+			for v: Vector3 in [Vector3(cos(a0) * tier[1], tier[0], sin(a0) * tier[1]), Vector3(0, tier[2], 0), Vector3(cos(a1) * tier[1], tier[0], sin(a1) * tier[1])]:
+				st.set_color(Color.WHITE)
+				st.add_vertex(v)
+	st.generate_normals()
+	var mesh := st.commit()
+	var clump := FastNoiseLite.new()
+	clump.seed = Net.world_seed + 909
+	clump.frequency = 0.012
+	var xfs: Array[Transform3D] = []
+	var cols: Array[Color] = []
+	for _n in 30000:
+		if xfs.size() >= 7000:
+			break
+		var i := _rng.randi() % seg
+		var j := _rng.randi() % rings
+		var a := j * seg + i
+		var b := j * seg + (i + 1) % seg
+		var p: Vector3 = (pts[a] as Vector3).lerp(pts[b], _rng.randf()).lerp((pts[a + seg] as Vector3).lerp(pts[b + seg], _rng.randf()), _rng.randf())
+		if p.y > 92.0 or p.y < -6.0 or clump.get_noise_2d(p.x, p.z) < -0.12:
+			continue
+		var h := _rng.randf_range(13.0, 24.0)
+		xfs.append(Transform3D(Basis.from_scale(Vector3(h, h, h)), p - Vector3(0, 2.0, 0)))
+		cols.append(low.darkened(_rng.randf_range(0.05, 0.4)))
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = mesh
+	mm.instance_count = xfs.size()
+	for i in xfs.size():
+		mm.set_instance_transform(i, xfs[i])
+		mm.set_instance_color(i, cols[i])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.material_override = mat
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mmi)
 
 
 ## One great cone: ribbed flanks, a jagged snow line (or lava streams running down from a glowing crater).

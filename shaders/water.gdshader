@@ -15,6 +15,8 @@ uniform float clarity = 1.0;
 uniform float mirror_base = 0.3;
 uniform float wave_k = 0.6;
 uniform float extent = 1280.0;
+uniform vec3 sun_dir = vec3(0.4, 0.6, 0.4);
+uniform vec4 sun_col : source_color = vec4(1.0, 0.9, 0.75, 1.0);
 varying vec3 wp;
 void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 void fragment() {
@@ -23,7 +25,9 @@ void fragment() {
 	vec2 a = texture(normal_tex, p * 0.045 + vec2(t * 0.012, t * 0.008)).xy * 2.0 - 1.0;
 	vec2 b = texture(normal_tex, p * 0.13 - vec2(t * 0.022, -t * 0.015)).xy * 2.0 - 1.0;
 	float calm = 0.35 + 0.65 * smoothstep(0.0, 2.0, d);
-	vec2 wave = (a * 0.30 + b * 0.18) * calm * wave_k;
+	vec2 fine = texture(normal_tex, p * 0.41 + vec2(-t * 0.05, t * 0.035)).xy * 2.0 - 1.0;
+	vec2 swell = vec2(cos(p.x * 0.11 + p.y * 0.05 + t * 0.9), cos(p.y * 0.13 - p.x * 0.04 + t * 0.7)) * 0.045;
+	vec2 wave = (a * 0.30 + b * 0.18 + fine * 0.07 + swell) * calm * wave_k;
 	vec3 n = normalize(vec3(wave.x, 1.0, wave.y));
 	vec3 nv = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
 	float fres = 0.02 + 0.98 * pow(1.0 - clamp(dot(nv, VIEW), 0.0, 1.0), 5.0);
@@ -47,6 +51,13 @@ void fragment() {
 	ALBEDO = vec3(0.0);
 	ALBEDO = mix(vec3(0.0), vec3(0.9, 0.95, 1.0), clamp(foam, 0.0, 1.0));
 	EMISSION = mix(refr, refl, mirror) * (1.0 - clamp(foam, 0.0, 1.0));
+	// sun glitter: thousands of tiny facets catching the light
+	vec3 eye = normalize(CAMERA_POSITION_WORLD - wp);
+	vec3 gn = normalize(vec3(wave.x + fine.x * 0.22, 1.0, wave.y + fine.y * 0.22));
+	float spec = max(dot(reflect(-eye, gn), normalize(sun_dir)), 0.0);
+	EMISSION += sun_col.rgb * (pow(spec, 900.0) * 7.0 + pow(spec, 60.0) * 0.16) * (1.0 - clamp(foam, 0.0, 1.0));
+	// light through the wave crests in the shallows
+	EMISSION += shallow.rgb * max(wave.x + wave.y, 0.0) * 0.35 * (1.0 - depth_t);
 	NORMAL = nv;
 	ROUGHNESS = mix(0.06, 0.7, clamp(foam, 0.0, 1.0)); SPECULAR = 0.5; METALLIC = 0.0;
 	ALPHA = smoothstep(-0.05, 0.22, d);

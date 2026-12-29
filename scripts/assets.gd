@@ -8,6 +8,7 @@ const GfxTex := preload("res://scripts/gfx_tex.gd")
 static var rim_color := Color(0.6, 0.7, 0.9)    # set per map by the world: sky light catching silhouettes
 static var _scenes: Dictionary = {}
 static var _meshes: Dictionary = {}
+static var _hulls: Dictionary = {}
 static var _prop_shader: Shader
 static var _leaf_shader: Shader
 
@@ -41,6 +42,7 @@ static func clear_cache() -> void:
 			template.free()
 	_scenes.clear()
 	_meshes.clear()
+	_hulls.clear()
 	_dressed.clear()
 
 
@@ -73,6 +75,23 @@ static func meshes(file: String) -> Array:
 			arr.append((n as MeshInstance3D).mesh)
 		_meshes[file] = arr
 	return _meshes[file]
+
+
+## Simplified convex hull of a model, computed once per run (simplifying is slow: ~50 ms a rock).
+static func hull(m: Mesh) -> ConvexPolygonShape3D:
+	if not _hulls.has(m):
+		_hulls[m] = m.create_convex_shape(true, true)
+	return _hulls[m]
+
+
+## Rock version of the prop material: layered, cracked and topped with whatever the map's ground grows.
+static func rock_material(lo: Color, hi: Color, top: Color, top_amt: float = 0.85) -> ShaderMaterial:
+	var m := prop_material(lo, hi, top, Color(0.2, 0.15, 0.1), top_amt)
+	m.shader = load("res://shaders/rock.gdshader")
+	var i := Net.map_idx
+	m.set_shader_parameter("moss_col", Color(["4c8a26", "cfa95e", "eef4ff", "b06a2a", "4f9a2e", "cfe2ee", "2a1a14", "3f9a2c"][i]))
+	m.set_shader_parameter("moss_amt", [0.95, 0.45, 1.0, 0.3, 0.9, 0.85, 0.0, 0.95][i])
+	return m
 
 
 static func prop_material(lo: Color, hi: Color, top: Color, alt: Color, top_amt: float = 0.8, rough: float = 0.92, wind: float = 0.0, ao_k: float = 1.0, leaf: bool = false, alt2: Color = Color(0.86, 0.85, 0.80)) -> ShaderMaterial:

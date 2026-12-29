@@ -82,6 +82,7 @@ func _run() -> void:
 		_hold_cases,
 		_abuse,
 		_response,
+		_turn_in,
 		_remote,
 		_kicked_takeoff,
 	]
@@ -713,6 +714,25 @@ func _response(t: int) -> void:
 		frames += 1
 	var secs := (frames + 1) / HZ
 	_check("steering response", secs > 0.1 and secs < 0.6, "80%% of turn rate after %.2f s" % secs)
+
+
+## Arcade agility: a quarter turn at road speed must come quickly and on a tight line.
+func _turn_in(t: int) -> void:
+	for speed: float in [14.0, 24.0]:
+		await _setup(t)
+		await _step(90)
+		await _run_up(speed, 12.0)
+		var from := car.global_position
+		var yaw0 := car.global_transform.basis.z
+		_hold("steer_left")
+		var frames := 0
+		while frames < 600 and yaw0.angle_to(car.global_transform.basis.z) < PI * 0.5:
+			await _step()
+			frames += 1
+		var secs := frames / HZ
+		var span := Vector2(car.global_position.x - from.x, car.global_position.z - from.z).length()
+		_check("quarter turn %d" % int(speed * 3.6), secs < (2.0 if speed < 20.0 else 2.9), "%.2f s, %.0f m across" % [secs, span])
+		_release()
 
 
 ## Another player's truck is a frozen puppet driven by network state: no physics model at all.

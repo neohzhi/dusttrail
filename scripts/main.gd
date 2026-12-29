@@ -9,6 +9,10 @@ const Maps := preload("res://scripts/maps.gd")
 const Modes := preload("res://scripts/modes.gd")
 const PlaySelect := preload("res://scripts/play_select.gd")
 const SettingsUI := preload("res://scripts/settings_ui.gd")
+const TerrainGen := preload("res://scripts/terrain_gen.gd")
+const Assets := preload("res://scripts/assets.gd")
+const GfxTex := preload("res://scripts/gfx_tex.gd")
+const Sfx := preload("res://scripts/sfx.gd")
 
 var _menu: Control
 var _garage: Control
@@ -52,6 +56,7 @@ func _ready() -> void:
 	_build_settings_page()
 	Music.intensity = 0.42
 	Music.play_theme("menu")
+	_warm_up()
 	var args := OS.get_cmdline_user_args()
 	var do_host := false
 	var join_ip := ""
@@ -623,6 +628,8 @@ func _load_cfg() -> void:
 
 
 func _apply_cfg() -> void:
+	if not Net.in_game:
+		TerrainGen.prebuild.call_deferred(int(_cfg["map"]), int(_cfg["seed"]))
 	var m := Modes.get_mode(str(_cfg["mode"]))
 	var map: Dictionary = Maps.get_map(int(_cfg["map"]))
 	_ev_pic.texture = PlaySelect.thumb(int(_cfg["map"]))
@@ -703,6 +710,19 @@ func _on_host() -> void:
 
 
 func _start(ai: bool) -> void:
+	if _starting:
+		return
+	_starting = true
+	var veil := _loading_veil(str(Maps.get_map(int(_cfg["map"]))["name"]))
+	# let the loading card paint before the world is built
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_launch(ai)
+	veil.queue_free()
+	_starting = false
+
+
+func _launch(ai: bool) -> void:
 	_quick_start = ai
 	Net.tod_sel = int(_cfg["tod"])
 	var err := Net.host_game(_pname(), int(_cfg["seed"]), str(_cfg["mode"]), int(_cfg["laps"]), int(_cfg["map"]))
@@ -710,6 +730,66 @@ func _start(ai: bool) -> void:
 	if err != OK:
 		_quick_start = false
 		_set_status("Could not host (error %d). Is the game already running on this PC?" % err)
+
+
+var _starting := false
+
+
+func _loading_veil(map_name: String) -> CanvasLayer:
+	var layer := CanvasLayer.new()
+	layer.layer = 100
+	var bg := ColorRect.new()
+	bg.color = Color(0.03, 0.05, 0.08, 0.93)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	layer.add_child(bg)
+	var lbl := Label.new()
+	lbl.text = "LOADING  %s" % map_name.to_upper()
+	lbl.theme_type_variation = "HeaderLarge"
+	lbl.add_theme_font_size_override("font_size", 40)
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lbl.set_anchors_preset(Control.PRESET_FULL_RECT)
+	layer.add_child(lbl)
+	add_child(layer)
+	return layer
+
+
+## While the menu is up, do the slow loading early (a little each frame) and generate the chosen map's
+## terrain on a background thread, so pressing Play or Host has little left to do.
+var _warm_shaders: Array = []
+
+
+func _warm_up() -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if Net.in_game or not is_inside_tree():
+		return
+	TerrainGen.prebuild(int(_cfg["map"]), int(_cfg["seed"]))
+	GfxTex.mask()
+	await get_tree().process_frame
+	GfxTex.normal_map()
+	Sfx.warm()
+	await get_tree().process_frame
+	for f in DirAccess.get_files_at("res://shaders"):
+		if f.ends_with(".gdshader"):
+			_warm_shaders.append(load("res://shaders/" + f))
+	for f in DirAccess.get_files_at("res://models"):
+		if Net.in_game or _quitting or not is_inside_tree():
+			return
+		if not f.ends_with(".glb") or f.begins_with("cockpit_") or f.begins_with("inner_"):
+			continue
+		await get_tree().process_frame
+		var file := f.get_basename()
+		if file == "rocks":
+			for mesh: Mesh in Assets.meshes(file):
+				Assets.hull(mesh)
+				await get_tree().process_frame
+		else:
+			Assets.scene(file)
+
+
+func _exit_tree() -> void:
+	TerrainGen.shutdown()
 
 
 func _open_garage() -> void:
