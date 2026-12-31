@@ -52,6 +52,8 @@ const K := 8  # checkpoints per lap (Net.CP_COUNT)
 
 const TerrainGen := preload("res://scripts/terrain_gen.gd")
 const Flora := preload("res://scripts/flora.gd")
+const Boundary := preload("res://scripts/boundary.gd")
+var _edge := 0.0              # how deep the local truck is in the push-back zone (0..1)
 const Scenery := preload("res://scripts/scenery.gd")
 var _flora: Node3D
 var _terrain_mat: ShaderMaterial
@@ -235,35 +237,91 @@ func _with_tod(m: Dictionary) -> Dictionary:
 	return m
 
 
+signal build_progress(f: float)
+signal built
+
+
+## Let a frame through so the loading bar moves and the window stays responsive.
+func _step(f: float) -> void:
+	build_progress.emit(f)
+	await get_tree().process_frame
+
+
+## Behind the loading screen, look all around the start and at the big sights once: every shader gets compiled and
+## every texture uploaded now, instead of stalling the first time it comes into view while driving.
+func _warm_up_view() -> void:
+	if DisplayServer.get_name() == "headless" or _local_car == null:
+		return
+	var prev := get_viewport().get_camera_3d()
+	var cam := Camera3D.new()
+	cam.far = 3000.0
+	add_child(cam)
+	cam.make_current()
+	var base := _local_car.global_position + Vector3.UP * 3.0
+	var looks: Array = []
+	for i in 6:
+		looks.append([base, base + Vector3(sin(i * TAU / 6.0), -0.08, cos(i * TAU / 6.0)) * 20.0])
+	for sp: Dictionary in vistas.spots.slice(0, 3):
+		looks.append([sp["eye"], sp["look"]])
+	for i in looks.size():
+		cam.global_position = looks[i][0]
+		cam.look_at(looks[i][1])
+		if _flora != null:
+			_flora._process(0.0)
+		for c in get_children():
+			if c.has_method("_size") and c.has_method("_process"):
+				c._process(0.0)    # the water reflection camera
+		await _step(0.84 + 0.16 * float(i + 1) / looks.size())
+	cam.queue_free()
+	if prev != null and is_instance_valid(prev):
+		prev.make_current()
+	_update_sun_shafts()
+
+
 func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_DISABLED   # nothing runs until the world is complete
 	_map = _with_tod(Maps.get_map(Net.map_idx).duplicate())
 	water_level = float(_map["water"])
+	await _step(0.05)
 	_tg = TerrainGen.obtain(Net.map_idx, Net.world_seed)
 	lake = _tg.lake
 	_spline = _tg.spline
 	_cp_pos = _tg.cp_pos.duplicate()
 	_aim_sun()
+	await _step(0.14)
 	_build_environment()
+	await _step(0.18)
 	_build_terrain()
+	await _step(0.28)
 	_build_water()
 	_landmark_root = Node3D.new()
 	_landmark_root.name = "Landmarks"
 	add_child(_landmark_root)
 	Dressing.landmarks(self, _landmark_root)
+	await _step(0.34)
 	vistas = Vistas.new()
 	add_child(vistas)
 	vistas.setup(self)
+	await _step(0.42)
 	var scenery := Scenery.new()
 	add_child(scenery)
 	scenery.setup(self, bool(_map["night"]))
+	var boundary := Boundary.new()
+	add_child(boundary)
+	boundary.setup(self)
+	await _step(0.48)
 	_build_props()
+	await _step(0.58)
 	_stunts = Stunts.new()
 	add_child(_stunts)
 	_stunts.setup(self)
 	_build_detail()
+	await _step(0.66)
 	_build_beacons()
 	_build_track()
+	await _step(0.70)
 	_build_hud()
+	await _step(0.74)
 	_events = Events.new()
 	add_child(_events)
 	_events.setup(self)
@@ -273,6 +331,7 @@ func _ready() -> void:
 	photo = PhotoMode.new()
 	add_child(photo)
 	photo.setup(self)
+	await _step(0.78)
 	_build_flora()
 	_first_run_tips()
 	_stunts.coin_collected.connect(_on_coin)
@@ -282,7 +341,6 @@ func _ready() -> void:
 	_build_sfx_pool()
 	_governor = Governor.new()
 	add_child(_governor)
-	_governor.level_changed.connect(_on_gov_level)
 	_weather = Weather.new()
 	add_child(_weather)
 	_weather.setup(str(Maps.get_map(Net.map_idx).get("weather", "")))
@@ -290,8 +348,14 @@ func _ready() -> void:
 	Net.players_changed.connect(_sync_cars)
 	Net.state_changed.connect(_on_state)
 	Net.horn.connect(func(id): if _cars.has(id): (_cars[id] as DustCar).play_horn())
+	await _step(0.82)
 	_sync_cars()
 	_on_state()
+	await _warm_up_view()
+	TerrainGen.release(_tg)
+	process_mode = Node.PROCESS_MODE_INHERIT
+	_born_ms = Time.get_ticks_msec()
+	built.emit()
 	_show_msg("%s%s" % [_map["name"], ("\n" + TOD_NAMES[_tod]) if _tod > 0 else ""], 2.5)
 	if Net.test_stunt:
 		_run_stunt_test()
@@ -319,7 +383,7 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
-	Settings.gov_level = 0
+	Settings.dyn_scale = 1.0
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 ## Turn the sun (or moon) to suit the hero view: side light from behind the camera by day, a moon hanging in frame
@@ -548,12 +612,14 @@ func _build_environment() -> void:
 	env.fog_aerial_perspective = 0.3 if lava else 0.78
 	env.fog_height = (water_level if water_level > -100.0 else -8.0) + 3.0
 	env.fog_height_density = 0.004      # a little mist lying in the hollows and over the water
-	if Settings.advanced_gfx():
+	var rd := RenderingServer.get_rendering_device() != null
+	if rd and Settings.quality() >= 1:
 		env.ssao_enabled = true
 		env.ssao_radius = 1.8
 		env.ssao_intensity = 2.4
 		env.ssao_light_affect = 0.15
-		env.ssil_enabled = Settings.quality() >= 3
+	if rd and Settings.quality() >= 3:      # the three heavy screen effects are for Ultra only
+		env.ssil_enabled = true
 		env.ssr_enabled = true
 		env.ssr_max_steps = 48
 		env.volumetric_fog_enabled = true
@@ -580,7 +646,7 @@ func _build_environment() -> void:
 	_sun.light_angular_distance = 0.7 if Settings.quality() >= 2 else 0.0
 	add_child(_sun)
 	_apply_shadow_quality()
-	get_viewport().msaa_3d = Settings.msaa()
+	Settings.apply_viewport(get_viewport())
 
 
 ## [mid-sky, lit cloud, shaded cloud] derived from a map's palette.
@@ -620,19 +686,10 @@ func _apply_shadow_quality() -> void:
 	if _sun == null:
 		return
 	var q := Settings.quality()
-	var gm: float = [1.0, 0.75, 0.5, 0.5][Settings.gov_level]
-	_sun.shadow_enabled = Settings.shadows_on() and Settings.gov_level < 3
-	match q:
-		0, 1:
-			_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-			_sun.directional_shadow_max_distance = 90.0 * gm
-		2:
-			_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-			_sun.directional_shadow_split_1 = 0.16
-			_sun.directional_shadow_max_distance = 140.0 * gm
-		_:
-			_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-			_sun.directional_shadow_max_distance = 190.0 * gm
+	_sun.shadow_enabled = true
+	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if q >= 3 else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	_sun.directional_shadow_split_1 = 0.16
+	_sun.directional_shadow_max_distance = [60.0, 100.0, 140.0, 190.0][q]
 
 
 func _build_terrain() -> void:
@@ -753,6 +810,7 @@ func _build_water() -> void:
 	var refl := Reflection.new()
 	add_child(refl)
 	refl.setup(water_level, m, _env)
+	refl.find_water(_tg, water_level)
 
 
 func _vc_mat() -> StandardMaterial3D:
@@ -924,6 +982,8 @@ func _build_props() -> void:
 		body.position = p
 		body.rotation = Vector3(lean.x, yaw, lean.y)
 		add_child(body)
+		if pkey in ["leafy", "cherry", "fpine"]:
+			vi = _cell_variant(vi, p, meshes_pool.size())
 		_batch_add(batches, pkey if pkey != "tree" or kind != "pillar" else "pillar", vi, meshes_pool[vi], Transform3D(body.basis * Basis.from_scale(scl), p))
 		var nm := label
 		match pkey:
@@ -938,26 +998,65 @@ func _build_props() -> void:
 		body.set_meta("label", nm)
 		add_solid(p.x, p.z, (2.4 if kind == "pillar" else (1.3 if kind == "cactus" else 2.2)) * s)
 		_anchors.append({"pos": p + Vector3(0, 1.2 * s, 0), "label": nm, "body": body})
+	var belt: Array = [[["fpine", pines], ["leafy", leafy]], [], [["fpine", pines]], [["leafy", leafy]],
+		[["cherry", cherry], ["leafy", leafy]], [["fpine", pines]], [], [["leafy", leafy]]][Net.map_idx]
+	if not belt.is_empty():
+		var br := RandomNumberGenerator.new()
+		br.seed = Net.world_seed + 5150
+		for i in 640:
+			var a := TAU * (i + br.randf()) / 640.0
+			var r := Boundary.RADIUS + br.randf_range(8.0, 48.0)
+			var x := cos(a) * r
+			var z := sin(a) * r
+			var y := height_at(x, z)
+			if y < water_level + 0.6 or road_weight(x, z) > 0.05 or in_exclusion(x, z):
+				continue
+			var pick: Array = belt[br.randi() % belt.size()]
+			var vi := _cell_variant(br.randi(), Vector3(x, y, z), (pick[1] as Array).size())
+			var sc := br.randf_range(1.0, 1.55)
+			_batch_add(batches, pick[0], vi, pick[1][vi], Transform3D(Basis(Vector3.UP, br.randf() * TAU).scaled(Vector3(sc, sc, sc)), Vector3(x, y - 0.2, z)))
 	var mats := {"rock": rock_mat, "tree": tree_mat, "pillar": pill_mat, "dead": dead_mat, "oak": oak_mat, "birch": birch_mat, "acacia": acacia_mat, "juni": juni_mat}
 	for key: String in ["leafy", "cherry", "fpine"]:
 		mats[key] = Flora.tree_material(Net.map_idx, key)
-	for key in batches.keys():
+	var lods := {"leafy": "flora_leafy_lod", "cherry": "flora_cherry_lod", "fpine": "flora_pine_lod"}
+	for key: String in batches.keys():
 		var b: Dictionary = batches[key]
-		var xfs: Array = b["xf"]
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = b["mesh"]
-		mm.instance_count = xfs.size()
-		for k in xfs.size():
-			mm.set_instance_transform(k, xfs[k])
-		var mmi := MultiMeshInstance3D.new()
-		mmi.multimesh = mm
-		mmi.material_override = mats[b["kind"]]
-		mmi.visibility_range_end = 210.0 if b["kind"] == "rock" else 520.0
-		mmi.visibility_range_end_margin = 20.0
-		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
-		add_child(mmi)
-		_prop_mmis.append(mmi)
+		var kind_key: String = b["kind"]
+		var far_end: float = 210.0 if kind_key == "rock" else 520.0
+		if lods.has(kind_key):
+			# full tree close by, a light one (same shape, same leaves) beyond
+			var far_mesh: Mesh = Assets.meshes(lods[kind_key])[int(key.get_slice("|", 3))]
+			var swap: float = [70.0, 90.0, 120.0, 160.0][Settings.quality()]
+			_add_batch(b["xf"], b["mesh"], mats[kind_key], 0.0, swap, true)
+			_add_batch(b["xf"], far_mesh, mats[kind_key], swap, far_end, false)
+		else:
+			_add_batch(b["xf"], b["mesh"], mats[kind_key], 0.0, far_end, true)
+
+
+## One MultiMesh placed at the middle of its instances, visible between two distances from the camera.
+func _add_batch(xfs: Array, mesh: Mesh, mat: Material, begin: float, end: float, shadows: bool) -> void:
+	var mid := Vector3.ZERO
+	for xf: Transform3D in xfs:
+		mid += xf.origin
+	mid /= xfs.size()
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = mesh
+	mm.instance_count = xfs.size()
+	for k in xfs.size():
+		var xf: Transform3D = xfs[k]
+		xf.origin -= mid
+		mm.set_instance_transform(k, xf)
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.position = mid
+	mmi.material_override = mat
+	mmi.visibility_range_begin = begin
+	mmi.visibility_range_end = end
+	if not shadows:
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mmi)
+	_prop_mmis.append(mmi)
 
 
 func _build_props_legacy() -> void:
@@ -1044,9 +1143,15 @@ func _build_props_legacy() -> void:
 	_flush_batches(batches, trunk_mat)
 
 
+## Each 80 m cell uses two of the tree shapes (neighbours use the other two): half the draw calls, same variety.
+func _cell_variant(vi: int, p: Vector3, count: int) -> int:
+	var parity := (floori(p.x / 80.0) + floori(p.z / 80.0)) & 1
+	return (vi % 2 + 2 * parity) % count
+
+
 ## Collect one prop visual for batching. Key = kind + chunk cell + variant (one MultiMesh per key).
 func _batch_add(batches: Dictionary, kind: String, vi: int, mesh: Mesh, xf: Transform3D) -> void:
-	var cell := 200.0
+	var cell := 80.0
 	var key := "%s|%d|%d|%d" % [kind, int(floorf((xf.origin.x + HALF) / cell)), int(floorf((xf.origin.z + HALF) / cell)), vi]
 	if not batches.has(key):
 		batches[key] = {"kind": kind, "mesh": mesh, "xf": []}
@@ -1185,7 +1290,7 @@ func _scatter(rng: RandomNumberGenerator, meshes: Array, n: int, rmin: float, sm
 	for m in meshes:
 		per.append([])
 	for i in n:
-		var p := _rand_spot(rng, rmin, HALF * 0.88)
+		var p := _rand_spot(rng, rmin, minf(HALF * 0.88, Boundary.RADIUS - 12.0))
 		if p == Vector3.INF or in_exclusion(p.x, p.z):
 			continue
 		if only_grass and _surface_from(p.x, p.z, p.y, _normal_y(p.x, p.z)) != Maps.GRASS:
@@ -1221,6 +1326,8 @@ func _build_flora() -> void:
 	for i in 3:
 		_terrain_mat.set_shader_parameter(["grass_lo", "grass_hi", "grass_tip"][i], cols[i])
 	_terrain_mat.set_shader_parameter("bloom_col", cols[3])
+	_terrain_mat.set_shader_parameter("forest_amt", [0.92, 0.0, 0.0, 0.55, 0.92, 0.0, 0.0, 0.85][Net.map_idx])
+	_terrain_mat.set_shader_parameter("forest_floor", (cols[0] as Color).darkened(0.35))
 	_terrain_mat.set_shader_parameter("veg_mask", mask)
 	_flora = Flora.new()
 	add_child(_flora)
@@ -1230,12 +1337,12 @@ func _build_flora() -> void:
 
 func _apply_grass_density() -> void:
 	if _flora != null:
-		_flora.set_density(Settings.grass_density() * [1.0, 0.7, 0.45, 0.25][Settings.gov_level])
+		_flora.set_density(Settings.grass_density())
 
 
 func _on_settings_changed() -> void:
 	_apply_shadow_quality()
-	get_viewport().msaa_3d = Settings.msaa()
+	Settings.apply_viewport(get_viewport())
 	_apply_grass_density()
 	if _post != null:
 		_post.visible = bool(Settings.v("post_fx"))
@@ -1273,7 +1380,7 @@ func _build_beacons() -> void:
 		var pos := Vector3.ZERO
 		for _try in 80:
 			var a := i * TAU / Net.BEACON_COUNT + rng.randf_range(-0.30, 0.30)
-			var r := rng.randf_range(HALF * 0.22, HALF * 0.84)
+			var r := rng.randf_range(HALF * 0.22, HALF * 0.66)
 			var x := cos(a) * r
 			var z := sin(a) * r
 			pos = Vector3(x, height_at(x, z), z)
@@ -1621,8 +1728,8 @@ func _show_results() -> void:
 	if best < INF:
 		t += "\n[color=#8d99a8]Your best lap on this map: %s[/color]\n" % _fmt_time(best)
 	t += "\n[color=#7fe28a]Earned this run:  $%d   +%d XP[/color]" % [_run_cash, _run_xp]
-	if _style != null and _style.session > 0:
-		t += "\n[color=#8d99a8]Style banked: %d[/color]" % _style.session
+	if _style != null and _style.live() > 0:
+		t += "\n[color=#8d99a8]Style: %d[/color]" % _style.live()
 	t += "\n\n[color=#8d99a8]Host: press Enter for another race[/color]"
 	_results_lbl.text = t
 	_results.visible = true
@@ -1997,15 +2104,6 @@ func _update_draft(delta: float) -> void:
 	me.draft = move_toward(me.draft, clampf(want, 0.0, 1.0), delta * 1.6)
 
 
-func _on_gov_level(level: int, went_down: bool) -> void:
-	if _feed == null:
-		return
-	if went_down:
-		_feed.push("Adaptive performance: detail lowered (level %d)" % level, Color(1.0, 0.75, 0.35))
-	else:
-		_feed.push("Adaptive performance: %s" % ("full detail restored" if level == 0 else "detail raised (level %d)" % level), UiTheme.GOOD)
-
-
 func _on_landed(secs: float, spin: float) -> void:
 	if _feed == null:
 		return
@@ -2081,7 +2179,10 @@ func _update_warnings(delta: float, racing: bool, finished: bool) -> void:
 			_flip_t += delta
 		else:
 			_flip_t = 0.0
-		if _wrong_t > 1.6:
+		if _edge > 0.35:
+			msg = "EDGE OF THE MAP  -  turn back"
+			col = Color(1.0, 0.82, 0.3)
+		elif _wrong_t > 1.6:
 			msg = "WRONG WAY"
 			_warn_sfx_t -= delta
 			if _warn_sfx_t <= 0.0:
@@ -2136,8 +2237,8 @@ func _update_perf(delta: float) -> void:
 	_perf_t = 0.5
 	var ping := Net.ping_ms()
 	var t := "%d FPS" % int(Engine.get_frames_per_second())
-	if Settings.gov_level > 0:
-		t += "  (auto L%d)" % Settings.gov_level
+	if Settings.render_scale() < 0.999:
+		t += "  (%d%% res)" % int(Settings.render_scale() * 100.0)
 	if ping >= 0 and Net.players.size() > 1:
 		t += "    ping %d ms%s" % [ping, " (worst)" if Net.is_host else ""]
 		_perf_label.modulate = Color(1, 0.6, 0.5) if ping > 120 else (Color(1, 0.9, 0.5) if ping > 60 else Color(0.75, 1, 0.8))
@@ -2326,6 +2427,8 @@ func grapple_aim() -> Dictionary:
 	if hit.is_empty() or hit["collider"] is VehicleBody3D or hit["collider"] is RigidBody3D:
 		return {}
 	var p: Vector3 = hit["position"] + (hit["normal"] as Vector3) * 0.15
+	if Vector2(p.x, p.z).length() > Boundary.RADIUS - 4.0:
+		return {}
 	var origin := car.hook_point() + Vector3.UP * 0.6
 	var q2 := PhysicsRayQueryParameters3D.create(origin, p, 1)
 	q2.exclude = [car.get_rid()]
@@ -2624,6 +2727,8 @@ func _build_hud() -> void:
 	_minimap.tex = _map_tex
 	_bigmap = Minimap.new()
 	_bigmap.size_px = 600.0
+	_bigmap.follow = false
+	_bigmap.view_m = Boundary.RADIUS + 14.0
 	_bigmap.custom_minimum_size = Vector2(600, 600)
 	_bigmap.tex = _map_tex
 	root.add_child(_bigmap)
@@ -2654,6 +2759,8 @@ func _build_hud() -> void:
 	_grap_bar.label = "GRAPPLE"
 	_grap_bar.tint = UiTheme.SAND
 	_grap_bar.key_text = "CLICK"
+	_boost_bar.visible = false    # both meters now live in the speedometer
+	_grap_bar.visible = false
 	_race_bar = RaceBar.new()
 	root.add_child(_race_bar)
 	_race_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP, Control.PRESET_MODE_MINSIZE, 20)
@@ -2663,7 +2770,7 @@ func _build_hud() -> void:
 	root.add_child(_feed)
 	_feed.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 20)
 	_feed.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	_feed.offset_top = 290.0
+	_feed.offset_top = 268.0
 	_results = PanelContainer.new()
 	_results.add_theme_stylebox_override("panel", UiTheme.hud_panel(0.9))
 	_results.visible = false
@@ -2813,6 +2920,9 @@ func _process(delta: float) -> void:
 		_gauge.low_range = _local_car.low_range
 		_gauge.surface = str(Maps.SURF_NAMES[_local_car.surface_id]).to_upper()
 		_gauge.mph = bool(Settings.v("mph"))
+		_gauge.boost = _local_car.boost_energy / _local_car.BOOST_MAX
+		_gauge.boosting = _local_car.boosting
+		_gauge.grapple = _local_car.grapple_energy / _local_car.grap_max
 		_gauge.queue_redraw()
 		_boost_bar.value = _local_car.boost_energy / _local_car.BOOST_MAX
 		_boost_bar.boosting = _local_car.boosting
@@ -2854,6 +2964,7 @@ func _process(delta: float) -> void:
 		if _cheat.visible:
 			_refresh_cheat()
 	_help_label.visible = bool(Settings.v("hints")) and not _cheat.visible
+	_help_label.modulate.a = clampf(12.0 - (Time.get_ticks_msec() - _born_ms) / 1000.0, 0.0, 1.0)   # fades once read
 	_tab_panel.visible = Input.is_action_pressed("scoreboard") and not Net.ui_open
 	if _tab_panel.visible:
 		_tab_t -= delta
@@ -3052,6 +3163,12 @@ func _physics_process(delta: float) -> void:
 	_update_draft(delta)
 	if not Net.in_game:
 		return
+	for id in _cars:
+		var c: DustCar = _cars[id]
+		if is_instance_valid(c) and (c.is_local or c.is_bot):
+			var deep: float = Boundary.push_back(c)
+			if c.is_local:
+				_edge = deep
 	_claim_cd -= delta
 	if _local_car != null and is_instance_valid(_local_car):
 		var mode: String = Net.race["mode"]

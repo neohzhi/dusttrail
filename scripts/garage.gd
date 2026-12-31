@@ -561,7 +561,7 @@ func _build_right() -> void:
 
 func _big_title(t: String, tag: String) -> Control:
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", -4)
+	v.add_theme_constant_override("separation", 0)
 	var tg := Label.new()
 	tg.text = tag
 	tg.add_theme_font_size_override("font_size", 13)

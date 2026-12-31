@@ -1,20 +1,20 @@
 extends RefCounted
 ## Shared look for the menu, garage and HUD.
 
-const BG := Color("07080d")
-const PANEL := Color(0.035, 0.05, 0.075, 0.92)
-const PANEL2 := Color("141b28")
-const PANEL3 := Color("1f2939")
-const LINE := Color("2b3a50")
-const EDGE := Color(0.247, 0.847, 1.0, 0.30)   # the cyan hairline every panel carries
-const ACCENT := Color("ff5a2c")        # flare: the one hot colour
-const ACCENT_DK := Color("d23d14")
-const SAND := Color("ffc46b")
-const TEXT := Color("f4f1ea")
-const MUTED := Color("8c93a8")
-const GOOD := Color("8dff5a")
-const ICE := Color("3fd8ff")           # nitro / boost
-const SKEW := -0.20
+const BG := Color("090c13")
+const PANEL := Color(0.055, 0.075, 0.125, 0.88)
+const PANEL2 := Color("161e2f")
+const PANEL3 := Color("222d43")
+const LINE := Color("2e3d5a")
+const EDGE := Color(1.0, 1.0, 1.0, 0.10)        # a soft glass hairline on every panel
+const ACCENT := Color("ff6a2b")         # the one hot colour
+const ACCENT_DK := Color("d94f14")
+const SAND := Color("ffc870")
+const TEXT := Color("f5f7fb")
+const MUTED := Color("9aa6bd")
+const GOOD := Color("7ee787")
+const ICE := Color("45d4ff")            # nitro / boost
+const SKEW := 0.0               # upright, rounded controls
 
 static var _f_display: Font
 static var _f_ui: Font
@@ -49,7 +49,7 @@ static func body_font() -> Font:
 	return _f_body
 
 
-static func box(color: Color, radius: int = 10, pad_h: int = 14, pad_v: int = 8, border: int = 0, border_color: Color = Color(0, 0, 0, 0)) -> StyleBoxFlat:
+static func box(color: Color, radius: int = 14, pad_h: int = 14, pad_v: int = 8, border: int = 0, border_color: Color = Color(0, 0, 0, 0)) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
 	s.bg_color = color
 	s.set_corner_radius_all(radius)
@@ -72,144 +72,123 @@ static func slant(color: Color, pad_h: int = 18, pad_v: int = 8, border: int = 0
 	return box(color, 9, pad_h, pad_v, border, border_color)
 
 
+static func _soft(sb: StyleBoxFlat, size: int = 16, alpha: float = 0.38) -> StyleBoxFlat:
+	sb.shadow_color = Color(0, 0, 0, alpha)
+	sb.shadow_size = size
+	sb.shadow_offset = Vector2(0, size * 0.3)
+	return sb
+
+
 static func _button_styles(t: Theme, type: String, pad_h: int, pad_v: int) -> void:
-	t.set_stylebox("normal", type, box(PANEL3, 9, pad_h, pad_v, 1, LINE))
-	t.set_stylebox("hover", type, box(PANEL3.lightened(0.10), 9, pad_h, pad_v, 1, ICE))
-	t.set_stylebox("pressed", type, box(Color("12404f"), 9, pad_h, pad_v, 2, ICE))
-	t.set_stylebox("hover_pressed", type, box(Color("175062"), 9, pad_h, pad_v, 2, ICE))
-	t.set_stylebox("disabled", type, box(PANEL2, 9, pad_h, pad_v, 1, LINE))
-	t.set_stylebox("focus", type, box(Color(0, 0, 0, 0), 9, pad_h, pad_v, 2, SAND))
-	t.set_color("font_color", type, TEXT)
-	t.set_color("font_hover_color", type, Color.WHITE)
-	t.set_color("font_pressed_color", type, Color.WHITE)
-	t.set_color("font_hover_pressed_color", type, Color.WHITE)
-	t.set_color("font_disabled_color", type, MUTED)
+	t.set_stylebox("normal", type, box(Color(1, 1, 1, 0.065), 12, pad_h, pad_v, 1, Color(1, 1, 1, 0.10)))
+	t.set_stylebox("hover", type, box(Color(1, 1, 1, 0.14), 12, pad_h, pad_v, 1, Color(ACCENT, 0.85)))
+	t.set_stylebox("pressed", type, box(Color(ACCENT, 0.30), 12, pad_h, pad_v, 2, ACCENT))
+	t.set_stylebox("hover_pressed", type, box(Color(ACCENT, 0.38), 12, pad_h, pad_v, 2, ACCENT))
+	t.set_stylebox("disabled", type, box(Color(1, 1, 1, 0.03), 12, pad_h, pad_v, 1, Color(1, 1, 1, 0.05)))
+	var ring := box(Color(0, 0, 0, 0), 12, pad_h, pad_v, 2, ICE)
+	ring.draw_center = false
+	t.set_stylebox("focus", type, ring)
+	for c in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
+		t.set_color(c, type, TEXT)
+	t.set_color("font_disabled_color", type, Color(TEXT, 0.35))
 
 
 static func make_theme() -> Theme:
 	var t := Theme.new()
-	ThemeDB.fallback_font = ui_font()
-	t.default_font = ui_font()
-	t.default_font_size = 20
-
+	var ui := ui_font()
+	t.default_font = body_font()
+	t.default_font_size = 17
 	t.set_color("font_color", "Label", TEXT)
-	t.set_color("font_color", "RichTextLabel", TEXT)
-	t.set_color("default_color", "RichTextLabel", TEXT)
-	t.set_font("normal_font", "RichTextLabel", ui_font())
-	t.set_font("bold_font", "RichTextLabel", display_font())
 
-	# --- panels: dark glass with a cyan hairline
-	t.set_stylebox("panel", "PanelContainer", box(PANEL, 14, 18, 14, 1, EDGE))
+	t.set_stylebox("panel", "PanelContainer", _soft(box(PANEL, 18, 18, 16, 1, EDGE)))
 	t.set_type_variation("InnerPanel", "PanelContainer")
-	t.set_stylebox("panel", "InnerPanel", box(PANEL2, 10, 12, 10, 1, LINE))
+	t.set_stylebox("panel", "InnerPanel", box(Color(1, 1, 1, 0.045), 14, 14, 12, 1, Color(1, 1, 1, 0.07)))
 
-	# --- buttons
-	_button_styles(t, "Button", 16, 7)
-	t.set_font_size("font_size", "Button", 20)
-
+	for type in ["Button", "OptionButton", "MenuButton"]:
+		_button_styles(t, type, 16, 9)
+		t.set_font("font", type, ui)
+		t.set_font_size("font_size", type, 18)
 	t.set_type_variation("PrimaryButton", "Button")
-	t.set_stylebox("normal", "PrimaryButton", box(ACCENT, 10, 20, 9))
-	t.set_stylebox("hover", "PrimaryButton", box(ACCENT.lightened(0.14), 10, 20, 9, 2, Color.WHITE))
-	t.set_stylebox("pressed", "PrimaryButton", box(ACCENT_DK, 10, 20, 9))
-	t.set_stylebox("disabled", "PrimaryButton", box(PANEL3, 10, 20, 9, 1, LINE))
-	t.set_stylebox("focus", "PrimaryButton", box(Color(0, 0, 0, 0), 10, 20, 9, 2, Color.WHITE))
-	t.set_color("font_color", "PrimaryButton", Color("160a05"))
-	t.set_color("font_hover_color", "PrimaryButton", Color("160a05"))
-	t.set_color("font_pressed_color", "PrimaryButton", Color.WHITE)
-	t.set_color("font_disabled_color", "PrimaryButton", MUTED)
+	_button_styles(t, "PrimaryButton", 20, 12)
+	t.set_stylebox("normal", "PrimaryButton", _soft(box(ACCENT, 12, 20, 12), 10, 0.30))
+	t.set_stylebox("hover", "PrimaryButton", _soft(box(Color("ff8247"), 12, 20, 12, 2, Color(1, 1, 1, 0.65)), 14, 0.40))
+	t.set_stylebox("pressed", "PrimaryButton", box(ACCENT_DK, 12, 20, 12))
+	t.set_stylebox("hover_pressed", "PrimaryButton", box(ACCENT_DK, 12, 20, 12))
+	for c in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
+		t.set_color(c, "PrimaryButton", Color.WHITE)
 	t.set_font("font", "PrimaryButton", display_font())
-	t.set_font_size("font_size", "PrimaryButton", 26)
-
+	t.set_font_size("font_size", "PrimaryButton", 24)
 	t.set_type_variation("CompactButton", "Button")
-	_button_styles(t, "CompactButton", 10, 6)
-	t.set_font_size("font_size", "CompactButton", 18)
-
+	_button_styles(t, "CompactButton", 10, 4)
+	t.set_font_size("font_size", "CompactButton", 15)
 	t.set_type_variation("ArrowButton", "Button")
-	_button_styles(t, "ArrowButton", 14, 4)
-	t.set_font_size("font_size", "ArrowButton", 28)
+	_button_styles(t, "ArrowButton", 8, 4)
 
-	# --- inputs
-	var le_n := box(PANEL2, 8, 12, 7, 1, LINE)
-	var le_f := box(PANEL2, 8, 12, 7, 2, ICE)
-	t.set_stylebox("normal", "LineEdit", le_n)
-	t.set_stylebox("focus", "LineEdit", le_f)
-	t.set_stylebox("read_only", "LineEdit", le_n)
+	t.set_stylebox("normal", "LineEdit", box(Color(0, 0, 0, 0.35), 10, 12, 8, 1, Color(1, 1, 1, 0.14)))
+	t.set_stylebox("focus", "LineEdit", box(Color(0, 0, 0, 0.35), 10, 12, 8, 2, ICE))
+	t.set_stylebox("read_only", "LineEdit", box(Color(0, 0, 0, 0.2), 10, 12, 8))
 	t.set_color("font_color", "LineEdit", TEXT)
-	t.set_color("font_placeholder_color", "LineEdit", MUTED)
-	t.set_color("caret_color", "LineEdit", ICE)
-	t.set_color("font_color", "SpinBox", TEXT)
+	t.set_color("font_placeholder_color", "LineEdit", Color(MUTED, 0.7))
 
-	# --- list
-	var empty := StyleBoxEmpty.new()
-	t.set_stylebox("panel", "ItemList", box(PANEL2, 10, 6, 6, 1, LINE))
-	t.set_stylebox("focus", "ItemList", empty)
-	t.set_stylebox("selected", "ItemList", box(Color("12404f"), 6, 8, 5, 1, ICE))
-	t.set_stylebox("selected_focus", "ItemList", box(Color("12404f"), 6, 8, 5, 1, ICE))
-	t.set_stylebox("hovered", "ItemList", box(PANEL3, 6, 8, 5))
+	for type in ["CheckButton", "CheckBox"]:
+		for st in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
+			t.set_stylebox(st, type, box(Color(1, 1, 1, 0.06 if st.begins_with("hover") else 0.0), 8, 8, 4))
+		var ring := box(Color(0, 0, 0, 0), 8, 8, 4, 2, ICE)
+		ring.draw_center = false
+		t.set_stylebox("focus", type, ring)
+
+	var groove := box(Color(1, 1, 1, 0.14), 4, 0, 4)
+	t.set_stylebox("slider", "HSlider", groove)
+	t.set_stylebox("grabber_area", "HSlider", box(ACCENT, 4, 0, 4))
+	t.set_stylebox("grabber_area_highlight", "HSlider", box(Color("ff8247"), 4, 0, 4))
+
+	t.set_stylebox("panel", "TabContainer", box(Color(0, 0, 0, 0.18), 14, 16, 14))
+	t.set_stylebox("tabbar_background", "TabContainer", box(Color(0, 0, 0, 0), 0, 0, 0))
+	var on := box(Color(1, 1, 1, 0.10), 10, 18, 8)
+	on.border_width_bottom = 3
+	on.border_color = ACCENT
+	t.set_stylebox("tab_selected", "TabContainer", on)
+	t.set_stylebox("tab_unselected", "TabContainer", box(Color(1, 1, 1, 0.02), 10, 18, 8))
+	t.set_stylebox("tab_hovered", "TabContainer", box(Color(1, 1, 1, 0.08), 10, 18, 8))
+	t.set_stylebox("tab_focus", "TabContainer", StyleBoxEmpty.new())
+	t.set_color("font_selected_color", "TabContainer", TEXT)
+	t.set_color("font_unselected_color", "TabContainer", MUTED)
+	t.set_color("font_hovered_color", "TabContainer", TEXT)
+	t.set_font("font", "TabContainer", ui)
+	t.set_font_size("font_size", "TabContainer", 18)
+
+	for bar in ["VScrollBar", "HScrollBar"]:
+		t.set_stylebox("scroll", bar, box(Color(1, 1, 1, 0.04), 4, 3, 3))
+		t.set_stylebox("grabber", bar, box(Color(1, 1, 1, 0.22), 4, 3, 3))
+		t.set_stylebox("grabber_highlight", bar, box(Color(1, 1, 1, 0.38), 4, 3, 3))
+		t.set_stylebox("grabber_pressed", bar, box(ACCENT, 4, 3, 3))
+
+	t.set_stylebox("panel", "ItemList", box(Color(0, 0, 0, 0.28), 12, 8, 8, 1, Color(1, 1, 1, 0.08)))
+	t.set_stylebox("focus", "ItemList", StyleBoxEmpty.new())
+	t.set_stylebox("selected", "ItemList", box(Color(ACCENT, 0.35), 8, 6, 4))
+	t.set_stylebox("selected_focus", "ItemList", box(Color(ACCENT, 0.45), 8, 6, 4))
 	t.set_color("font_color", "ItemList", TEXT)
-	t.set_color("font_selected_color", "ItemList", Color.WHITE)
-	t.set_constant("v_separation", "ItemList", 6)
-	t.set_font_size("font_size", "ItemList", 20)
 
-	# --- tabs
-	t.set_stylebox("panel", "TabContainer", box(Color(0, 0, 0, 0), 0, 0, 8))
-	for tn in ["TabContainer", "TabBar"]:
-		t.set_stylebox("tab_selected", tn, box(Color("12404f"), 9, 22, 6, 2, ICE))
-		t.set_stylebox("tab_unselected", tn, box(PANEL3, 9, 22, 6, 1, LINE))
-		t.set_stylebox("tab_hovered", tn, box(PANEL3.lightened(0.1), 9, 22, 6, 1, ICE))
-		t.set_color("font_selected_color", tn, Color.WHITE)
-		t.set_color("font_unselected_color", tn, TEXT)
-		t.set_color("font_hovered_color", tn, Color.WHITE)
-		t.set_font_size("font_size", tn, 20)
-	t.set_stylebox("tab_focus", "TabContainer", empty)
-	t.set_constant("h_separation", "TabBar", 8)
+	t.set_stylebox("background", "ProgressBar", box(Color(1, 1, 1, 0.12), 4, 0, 0))
+	t.set_stylebox("fill", "ProgressBar", box(ACCENT, 4, 0, 0))
 
-	# --- sliders
-	t.set_stylebox("slider", "HSlider", box(PANEL3, 3, 0, 3))
-	t.set_stylebox("grabber_area", "HSlider", box(ICE, 3, 0, 3))
-	t.set_stylebox("grabber_area_highlight", "HSlider", box(ICE.lightened(0.15), 3, 0, 3))
-	var gtex := GradientTexture2D.new()
-	var gg := Gradient.new()
-	gg.offsets = PackedFloat32Array([0.0, 0.82, 1.0])
-	gg.colors = PackedColorArray([Color.WHITE, Color.WHITE, Color(1, 1, 1, 0)])
-	gtex.gradient = gg
-	gtex.fill = GradientTexture2D.FILL_RADIAL
-	gtex.fill_from = Vector2(0.5, 0.5)
-	gtex.fill_to = Vector2(1.0, 0.5)
-	gtex.width = 22
-	gtex.height = 22
-	t.set_icon("grabber", "HSlider", gtex)
-	t.set_icon("grabber_highlight", "HSlider", gtex)
-	t.set_icon("grabber_disabled", "HSlider", gtex)
-	# --- scrollbars
-	t.set_stylebox("scroll", "VScrollBar", box(PANEL2, 4, 3, 3))
-	t.set_stylebox("grabber", "VScrollBar", box(PANEL3.lightened(0.15), 4, 3, 3))
-	t.set_stylebox("grabber_highlight", "VScrollBar", box(PANEL3.lightened(0.3), 4, 3, 3))
-	t.set_stylebox("grabber_pressed", "VScrollBar", box(ICE, 4, 3, 3))
-	# --- progress bars
-	t.set_stylebox("background", "ProgressBar", box(PANEL3, 4, 0, 0))
-	t.set_stylebox("fill", "ProgressBar", box(ICE, 4, 0, 0))
-	# --- check boxes / option buttons
-	t.set_color("font_color", "CheckBox", TEXT)
-	t.set_color("font_color", "CheckButton", TEXT)
-	_button_styles(t, "OptionButton", 14, 6)
-
-	var sep := StyleBoxLine.new()
-	sep.color = LINE
-	sep.thickness = 1
-	t.set_stylebox("separator", "HSeparator", sep)
-	t.set_constant("separation", "HSeparator", 8)
-	t.set_constant("separation", "VBoxContainer", 8)
-	t.set_constant("separation", "HBoxContainer", 8)
+	t.set_stylebox("panel", "PopupMenu", _soft(box(PANEL2, 12, 8, 8, 1, EDGE)))
+	t.set_stylebox("hover", "PopupMenu", box(Color(ACCENT, 0.35), 8, 6, 4))
+	t.set_color("font_color", "PopupMenu", TEXT)
+	t.set_stylebox("panel", "TooltipPanel", box(PANEL2, 8, 10, 6, 1, EDGE))
+	t.set_color("font_color", "TooltipLabel", TEXT)
+	var line := StyleBoxLine.new()
+	line.color = Color(1, 1, 1, 0.10)
+	t.set_stylebox("separator", "HSeparator", line)
 	return t
 
 
-## Section heading used on cards.
 static func heading(text: String) -> Label:
 	var l := Label.new()
 	l.text = text
-	l.add_theme_font_size_override("font_size", 17)
-	l.add_theme_color_override("font_color", ICE)
+	l.add_theme_font_override("font", ui_font())
+	l.add_theme_font_size_override("font_size", 14)
+	l.add_theme_color_override("font_color", Color(ICE, 0.95))
 	return l
 
 
@@ -225,3 +204,30 @@ static func muted(text: String, size: int = 19) -> Label:
 
 static func full_rect(c: Control) -> void:
 	c.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+
+## A big menu entry: icon on the left, label, filled with the accent colour when it is the main action.
+static func nav_button(text: String, icon_name: String, primary: bool = false, height: float = 52.0) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b.custom_minimum_size = Vector2(0, height)
+	b.add_theme_font_override("font", display_font())
+	b.add_theme_font_size_override("font_size", 28 if primary else 23)
+	if primary:
+		b.theme_type_variation = "PrimaryButton"
+	var states := ["normal", "hover", "pressed", "hover_pressed"]
+	for st: String in states:
+		var lit := st != "normal"
+		var fill: Color = (Color("ff8247") if st == "hover" else (ACCENT_DK if lit else ACCENT)) if primary else Color(1, 1, 1, 0.15 if lit else 0.07)
+		var sb := box(fill, 14, 62, 6, 1, Color(1, 1, 1, 0.55 if st == "hover" else 0.09))
+		b.add_theme_stylebox_override(st, sb)
+	var ic: Control = load("res://scripts/ui_icon.gd").new(icon_name, Color.WHITE, 26.0)
+	ic.anchor_top = 0.5
+	ic.anchor_bottom = 0.5
+	ic.offset_left = 20.0
+	ic.offset_right = 46.0
+	ic.offset_top = -13.0
+	ic.offset_bottom = 13.0
+	b.add_child(ic)
+	return b

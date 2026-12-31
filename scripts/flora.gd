@@ -2,6 +2,7 @@ extends Node3D
 ## Meadows: camera-following rings of grass and flowers drawn entirely on the GPU (shaders/flora_ring.gdshader).
 
 const TerrainGen := preload("res://scripts/terrain_gen.gd")
+const Assets := preload("res://scripts/assets.gd")
 const Reflection := preload("res://scripts/reflection.gd")
 
 # per map: grass [shade, sun, tip], flowers [[colour, kind, patch threshold], ...], glow
@@ -17,9 +18,12 @@ const LOOK := [
 ]
 
 var world: Node3D
-var _mats: Array[ShaderMaterial] = []
-var _mmis: Array[MultiMeshInstance3D] = []
-var _radius: Array[float] = []
+var _layers: Array = []          # one per ring: {mat, mm, tile, radius, inner, nodes: {coord: node}, pool}
+var _tg: RefCounted
+var _mask: PackedByteArray
+var _last := Vector3(1e9, 0, 1e9)
+var _density := 1.0
+var _span: Dictionary = {}       # tile -> Vector2(min, max) ground height, or (1, -1) when nothing grows there
 
 
 ## [shade, sun, tip, bark, snow] per tree family; a map may override a family.
@@ -86,6 +90,8 @@ static func mask_texture(tg: RefCounted, exclusions: Array, density: float = 1.0
 
 func setup(w: Node3D, tg: RefCounted, mask_tex: Texture2D) -> void:
 	world = w
+	_tg = tg
+	_mask = mask_tex.get_image().get_data()
 	var himg := Image.create_from_data(TerrainGen.N, TerrainGen.N, false, Image.FORMAT_RF, tg.grid.to_byte_array())
 	var height_tex := ImageTexture.create_from_image(himg)
 	var look: Dictionary = LOOK[Net.map_idx]
@@ -93,17 +99,20 @@ func setup(w: Node3D, tg: RefCounted, mask_tex: Texture2D) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 4711
 	var q := Settings.quality()
-	var reach: float = [0.7, 0.85, 1.0, 1.15][q]
+	var reach: float = [0.62, 0.78, 1.0, 1.15][q]
+	var bloom_reach: float = [0.5, 0.65, 0.9, 1.1][q]
+	var segs := 2 if q <= 1 else 3
+	_density = [0.45, 0.75, 1.0, 1.0][q]
 	var common := {"heightmap": height_tex, "maskmap": mask_tex, "world_half": TerrainGen.HALF, "grid_n": float(TerrainGen.N),
 		"col_lo": cols[0], "col_hi": cols[1], "col_tip": cols[2]}
 	# dense blades close to the camera, broader tufts out to the middle distance
-	_ring(_tuft(rng, 9, 3, 0.62, 0.042, 0.30), 0.55, 40.0 * reach, 0.0, common, {})
-	_ring(_tuft(rng, 7, 2, 0.74, 0.11, 0.62), 1.5, 125.0 * reach, 38.0 * reach, common, {})
+	_ring(_tuft(rng, 9, segs, 0.62, 0.042 if q > 1 else 0.05, 0.30), 0.55, 40.0 * reach, 0.0, common, {})
+	_ring(_tuft(rng, 7, 2, 0.74, 0.11, 0.62), 1.6, 110.0 * reach, 40.0 * reach, common, {})
 	var k := 0
 	for f: Array in look["flowers"]:
 		var tall: bool = f[1] == "tall"
 		var mesh := _puff(rng) if f[1] == "puff" else _bloom(rng, 0.82 if tall else 0.42, 5 if tall else 6, 0.075 if tall else 0.065)
-		_ring(mesh, 0.85 if tall else 0.7, 62.0 * reach, 0.0, common,
+		_ring(mesh, 0.85 if tall else 0.7, 56.0 * bloom_reach, 0.0, common,
 			{"patchy": 1.0, "patch_shift": 13.7 * (k + 1), "patch_min": float(f[2]), "petal": Color(f[0]), "glow": float(look["glow"])})
 		k += 1
 	_rim_forest(rng)
@@ -121,7 +130,7 @@ func _rim_forest(rng: RandomNumberGenerator) -> void:
 	clump.frequency = 0.014
 	var total: float = share[0] + share[1] + share[2]
 	var spots: Array = [[], [], []]
-	for n in int(5200.0 * minf(total * 2.0, 1.0)):
+	for n in int(6400.0 * minf(total * 2.0, 1.0)):
 		var a := rng.randf() * TAU
 		var r := sqrt(rng.randf_range(522.0 * 522.0, 628.0 * 628.0))
 		var x := cos(a) * r
@@ -130,7 +139,7 @@ func _rim_forest(rng: RandomNumberGenerator) -> void:
 			continue
 		var pick := rng.randf() * total
 		var k := 0 if pick < share[0] else (1 if pick < share[0] + share[1] else 2)
-		var s := rng.randf_range(1.0, 1.9)
+		var s := rng.randf_range(1.2, 2.1)
 		(spots[k] as Array).append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(s, s, s)), Vector3(x, tg.height(x, z) - 0.3, z)))
 	for k in 3:
 		var xfs: Array = spots[k]
@@ -138,52 +147,15 @@ func _rim_forest(rng: RandomNumberGenerator) -> void:
 			continue
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = _lump(fam[k] == "fpine")
+		mm.mesh = Assets.meshes(["flora_pine_lod", "flora_leafy_lod", "flora_cherry_lod"][k])[0]
 		mm.instance_count = xfs.size()
 		for i in xfs.size():
 			mm.set_instance_transform(i, xfs[i])
-		var c: Array = (TREE_OVERRIDES.get(Net.map_idx, {}) as Dictionary).get(fam[k], TREES[fam[k]])
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = (Color(c[0]) as Color).lerp(Color(c[1]), 0.6)
-		mat.vertex_color_use_as_albedo = true
-		mat.roughness = 1.0
 		var mmi := MultiMeshInstance3D.new()
 		mmi.multimesh = mm
-		mmi.material_override = mat
+		mmi.material_override = tree_material(Net.map_idx, fam[k])
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mmi)
-
-
-## A cheap far-off tree (a few dozen triangles), shaded darker underneath.
-static func _lump(conifer: bool) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var sides := 7
-	var tiers: Array = [[1.0, 2.6, 5.2], [3.4, 1.9, 7.4], [5.4, 1.2, 9.4]]
-	var rings: Array = [[1.4, 1.2], [2.8, 2.9], [4.6, 2.7], [6.0, 1.5], [6.6, 0.05]]
-	var tris: Array = []
-	if conifer:
-		for t: Array in tiers:
-			for i in sides:
-				var a0 := TAU * i / sides
-				var a1 := TAU * (i + 1) / sides
-				tris.append([Vector3(cos(a0) * t[1], t[0], sin(a0) * t[1]), Vector3(0, t[2], 0), Vector3(cos(a1) * t[1], t[0], sin(a1) * t[1])])
-	else:
-		for k in rings.size() - 1:
-			for i in sides:
-				var p: Array = []
-				for q: Vector2i in [Vector2i(k, i), Vector2i(k + 1, i), Vector2i(k + 1, i + 1), Vector2i(k, i + 1)]:
-					var a := TAU * (q.y + 0.5 * (q.x % 2)) / sides
-					var bump := 1.0 + 0.22 * sin(q.x * 3.7 + (q.y % sides) * 5.1)
-					p.append(Vector3(cos(a) * rings[q.x][1] * bump, rings[q.x][0], sin(a) * rings[q.x][1] * bump))
-				tris.append([p[0], p[1], p[2]])
-				tris.append([p[0], p[2], p[3]])
-	for t: Array in tris:
-		for v: Vector3 in t:
-			st.set_color(Color.WHITE * clampf(0.45 + v.y * 0.09, 0.45, 1.1))
-			st.add_vertex(v)
-	st.generate_normals()
-	return st.commit()
 
 
 func _ring(mesh: ArrayMesh, cell: float, radius: float, inner: float, common: Dictionary, extra: Dictionary) -> void:
@@ -196,15 +168,13 @@ func _ring(mesh: ArrayMesh, cell: float, radius: float, inner: float, common: Di
 	mat.set_shader_parameter("cell", cell)
 	mat.set_shader_parameter("radius", radius)
 	mat.set_shader_parameter("inner", inner)
+	# one tile of cells, shared by every tile node of this ring; position comes from the node
+	var per := maxi(int(round(14.0 / cell)), 8)
 	var offs: Array[Vector2] = []
-	var cr := int(ceil(radius / cell))
-	var rmin := maxf(inner * 0.65 - cell, 0.0) / cell
-	for j in range(-cr, cr + 1):
-		for i in range(-cr, cr + 1):
-			var d := sqrt(float(i * i + j * j))
-			if d * cell <= radius and d >= rmin:
-				offs.append(Vector2(i, j))
-	# shuffled, so lowering the density just shows the first part of the list
+	for j in per:
+		for i in per:
+			offs.append(Vector2(i, j))
+	# shuffled, so a lower density is simply the first part of the list
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(cell) + offs.size()
 	for i in range(offs.size() - 1, 0, -1):
@@ -227,37 +197,97 @@ func _ring(mesh: ArrayMesh, cell: float, radius: float, inner: float, common: Di
 		buf[b + 12] = offs[i].x
 		buf[b + 13] = offs[i].y
 	mm.buffer = buf
-	var mmi := MultiMeshInstance3D.new()
-	mmi.multimesh = mm
-	mmi.material_override = mat
-	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mmi.custom_aabb = AABB(Vector3(-700, -80, -700), Vector3(1400, 300, 1400))  # the shader moves the instances
-	mmi.layers = Reflection.LAYER_GRASS
-	add_child(mmi)
-	_mats.append(mat)
-	_mmis.append(mmi)
-	_radius.append(radius)
+	mm.visible_instance_count = int(offs.size() * _density)
+	_layers.append({"mat": mat, "mm": mm, "tile": per * cell, "radius": radius, "inner": inner, "nodes": {}, "pool": []})
+
+
+## Ground height range of a tile, or (1, -1) when the mask says nothing grows there.
+func _tile_span(tile: float, at: Vector2i) -> Vector2:
+	var key := Vector3i(at.x, at.y, int(tile * 10.0))
+	if not _span.has(key):
+		var lo := 1e9
+		var hi := -1e9
+		var grows := false
+		var n: int = TerrainGen.N
+		var steps := maxi(int(ceil(tile / TerrainGen.STEP)), 1)
+		for j in steps + 1:
+			for i in steps + 1:
+				var x := (at.x + float(i) / steps) * tile
+				var z := (at.y + float(j) / steps) * tile
+				var gi := clampi(int(round((x + TerrainGen.HALF) / TerrainGen.STEP)), 0, n - 1)
+				var gj := clampi(int(round((z + TerrainGen.HALF) / TerrainGen.STEP)), 0, n - 1)
+				grows = grows or _mask[(gj * n + gi) * 4] > 0
+				var h: float = _tg.grid[gj * n + gi]
+				lo = minf(lo, h)
+				hi = maxf(hi, h)
+		_span[key] = Vector2(lo, hi) if grows else Vector2(1.0, -1.0)
+	return _span[key]
+
+
+## Keep exactly the tiles that can show blades around the camera. Tiles are only added or dropped where every
+## blade in them is already faded to nothing, so the change is never visible.
+func _retile(at: Vector3) -> void:
+	var p := Vector2(at.x, at.z)
+	for l: Dictionary in _layers:
+		var tile: float = l["tile"]
+		var reach: float = l["radius"] + 8.0
+		var hole: float = float(l["inner"]) * 0.74 - 8.0
+		var want: Dictionary = {}
+		for j in range(floori((p.y - reach) / tile), floori((p.y + reach) / tile) + 1):
+			for i in range(floori((p.x - reach) / tile), floori((p.x + reach) / tile) + 1):
+				var lo := Vector2(i, j) * tile
+				var hi := lo + Vector2(tile, tile)
+				if p.distance_to(p.clamp(lo, hi)) > reach:
+					continue
+				var far_corner := Vector2(maxf(absf(p.x - lo.x), absf(p.x - hi.x)), maxf(absf(p.y - lo.y), absf(p.y - hi.y)))
+				if hole > 0.0 and far_corner.length() < hole:
+					continue
+				var span := _tile_span(tile, Vector2i(i, j))
+				if span.x <= span.y:
+					want[Vector2i(i, j)] = span
+		var nodes: Dictionary = l["nodes"]
+		var pool: Array = l["pool"]
+		for c: Vector2i in nodes.keys():
+			if not want.has(c):
+				(nodes[c] as Node3D).visible = false
+				pool.append(nodes[c])
+				nodes.erase(c)
+		for c: Vector2i in want:
+			if nodes.has(c):
+				continue
+			var mmi: MultiMeshInstance3D = pool.pop_back() if not pool.is_empty() else null
+			if mmi == null:
+				mmi = MultiMeshInstance3D.new()
+				mmi.multimesh = l["mm"]
+				mmi.material_override = l["mat"]
+				mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				mmi.layers = Reflection.LAYER_GRASS
+				add_child(mmi)
+			var span: Vector2 = want[c]
+			mmi.position = Vector3(c.x * tile, 0, c.y * tile)
+			mmi.custom_aabb = AABB(Vector3(-1.0, span.x - 1.0, -1.0), Vector3(tile + 2.0, span.y - span.x + 3.5, tile + 2.0))
+			mmi.visible = true
+			nodes[c] = mmi
 
 
 func set_density(d: float) -> void:
-	for m in _mmis:
-		m.multimesh.visible_instance_count = int(m.multimesh.instance_count * clampf(d, 0.0, 1.0))
-		m.visible = d > 0.01
+	visible = d > 0.01
 
 
 func _process(_delta: float) -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam == null:
 		return
-	var fwd := -cam.global_transform.basis.z
-	fwd.y = 0.0
-	fwd = fwd.normalized()
+	var at := cam.global_position
+	if Vector2(at.x - _last.x, at.z - _last.z).length() > 3.0:
+		_last = at
+		_retile(at)
 	var car: Node3D = world.get("_local_car")
 	var push := car.global_position if car != null and is_instance_valid(car) else Vector3(0, -1000, 0)
-	for i in _mats.size():
-		# lean the ring ahead of the camera: that is where the blades are seen
-		_mats[i].set_shader_parameter("center", cam.global_position + fwd * _radius[i] * 0.34)
-		_mats[i].set_shader_parameter("push_pos", push)
+	for l: Dictionary in _layers:
+		var mat: ShaderMaterial = l["mat"]
+		mat.set_shader_parameter("cam_pos", at)
+		mat.set_shader_parameter("push_pos", push)
 
 
 # ------------------------------------------------------------------ meshes (UV.y = height factor, A = petal)
@@ -302,8 +332,8 @@ static func _petal_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, shad
 static func _bloom(rng: RandomNumberGenerator, h: float, petals: int, size: float) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for k in 5:
-		var a := TAU * k / 5.0 + rng.randf_range(-0.4, 0.4)
+	for k in 4:
+		var a := TAU * k / 4.0 + rng.randf_range(-0.4, 0.4)
 		var dir := Vector3(cos(a), 0, sin(a))
 		var base := dir * rng.randf_range(0.0, 0.22)
 		var sh := h * rng.randf_range(0.65, 1.15)

@@ -163,7 +163,7 @@ func _pick_spot(car: Node3D, rmin: float, rmax: float, flat: bool) -> Vector3:
 		var r := _rng.randf_range(rmin, rmax)
 		var x: float = car.global_position.x + cos(a) * r
 		var z: float = car.global_position.z + sin(a) * r
-		if Vector2(x, z).length() > world.HALF * 0.82:
+		if Vector2(x, z).length() > world.HALF * 0.68:
 			continue
 		if not world._valid_spot(x, z):
 			continue

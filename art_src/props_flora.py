@@ -182,14 +182,15 @@ def clump(t, rng, centre, radius, crown_c, crown_lo, crown_hi, cards, size, cell
         t.card(p, right * s, up * s, out, cell_i, [col] * 4)
 
 
-def broadleaf(seed, cherry=False):
+def broadleaf(seed, cherry=False, lod=False):
     rng = random.Random(seed)
+    geo = random.Random(seed + 100)  # surface detail: separate, so the far version keeps the same shape
     t = Tree()
     height = rng.uniform(3.0, 3.6) if not cherry else rng.uniform(2.5, 3.0)
     lean = Vector((rng.uniform(-0.35, 0.35), 0, rng.uniform(-0.35, 0.35))) * (1.8 if cherry else 1.0)
     trunk = [Vector((0, -0.3, 0)), Vector((0, 0.5, 0)) + lean * 0.15, Vector((0, height * 0.65, 0)) + lean * 0.5,
              Vector((0, height, 0)) + lean]
-    t.tube(trunk, [0.50, 0.32, 0.25, 0.20], 8, rng)
+    t.tube(trunk, [0.50, 0.32, 0.25, 0.20], 4 if lod else 8, geo)
     top = trunk[-1]
     spread = 2.9 if cherry else 2.1
     crown_c = top + Vector((0, 1.5 if cherry else 2.0, 0))
@@ -202,26 +203,28 @@ def broadleaf(seed, cherry=False):
     hi = max(e.y for e in ends) + 1.6
     for i, e in enumerate(ends):
         mid = top.lerp(e, 0.5) + Vector((0, 0.25 if not cherry else 0.55, 0))
-        t.tube([trunk[2] if i else top, mid, e], [0.15, 0.09, 0.04], 5, rng)
-        clump(t, rng, e, rng.uniform(1.45, 1.8), crown_c, lo, hi, 50, 1.18 if not cherry else 1.10,
-              1 if cherry else 0, 0.68 if cherry else 0.84)
-    clump(t, rng, crown_c, 1.9, crown_c, lo, hi, 36, 1.45, 1 if cherry else 0)
-    for e in ends:  # loose sprigs break up the outline
-        clump(t, rng, e + rand_unit(rng) * 1.3, 0.6, crown_c, lo, hi, 7, 0.8, 1 if cherry else 0)
+        if not lod:
+            t.tube([trunk[2] if i else top, mid, e], [0.15, 0.09, 0.04], 5, geo)
+        clump(t, geo, e, geo.uniform(1.45, 1.8), crown_c, lo, hi, 9 if lod else 50,
+              (2.7 if lod else 1.18) if not cherry else (2.5 if lod else 1.10), 1 if cherry else 0, 0.68 if cherry else 0.84)
+    clump(t, geo, crown_c, 1.9, crown_c, lo, hi, 7 if lod else 36, 3.0 if lod else 1.45, 1 if cherry else 0)
+    if not lod:
+        for e in ends:  # loose sprigs break up the outline
+            clump(t, geo, e + rand_unit(geo) * 1.3, 0.6, crown_c, lo, hi, 7, 0.8, 1 if cherry else 0)
     return t
 
 
-def pine(seed):
+def pine(seed, lod=False):
     rng = random.Random(seed)
     t = Tree()
     height = rng.uniform(8.0, 10.5)
-    t.tube([Vector((0, -0.3, 0)), Vector((0, height * 0.45, 0)), Vector((0, height, 0))], [0.34, 0.2, 0.03], 7, rng)
-    tiers = 17
+    t.tube([Vector((0, -0.3, 0)), Vector((0, height * 0.45, 0)), Vector((0, height, 0))], [0.34, 0.2, 0.03], 4 if lod else 7, rng)
+    tiers = 7 if lod else 17
     for k in range(tiers):
         f = k / (tiers - 1)
         y = 1.6 + (height - 1.9) * f
         reach = (1.0 - f) * 2.7 + 0.55
-        boughs = 10 if f < 0.6 else 7
+        boughs = 5 if lod else (10 if f < 0.6 else 7)
         a0 = rng.random() * math.tau
         tone = rng.random()
         for i in range(boughs):
@@ -237,7 +240,7 @@ def pine(seed):
             inner = (0.42 + 0.3 * f, f * 0.7, tone, 1.0)
             tip = (0.75 + 0.25 * f, min(1.0, f + 0.3), tone, 1.0)
             tilt = (side + Vector((0, rng.uniform(-0.25, 0.25), 0))).normalized()
-            t.card(centre, along * L * 0.55, tilt * L * 0.42, normal, 2, [inner, tip, tip, inner])
+            t.card(centre, along * L * 0.55, tilt * L * (0.62 if lod else 0.42), normal, 2, [inner, tip, tip, inner])
     top = Vector((0, height + 0.25, 0))
     for i in range(3):
         a = math.tau * i / 3
@@ -267,3 +270,6 @@ if __name__ == "__main__":
     export("flora_leafy", [broadleaf(s) for s in (11, 23, 37, 41)])
     export("flora_cherry", [broadleaf(s, True) for s in (5, 17, 29)])
     export("flora_pine", [pine(s) for s in (2, 13, 31, 47)])
+    export("flora_leafy_lod", [broadleaf(s, lod=True) for s in (11, 23, 37, 41)])
+    export("flora_cherry_lod", [broadleaf(s, True, True) for s in (5, 17, 29)])
+    export("flora_pine_lod", [pine(s, True) for s in (2, 13, 31, 47)])

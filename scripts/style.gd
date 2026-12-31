@@ -87,6 +87,17 @@ func _bank() -> void:
 	_reset()
 
 
+## Everything earned so far, including the combo still running.
+func live() -> int:
+	return session + (int(round(total * mult)) if total > 0.0 else 0)
+
+
+## Time is up: whatever combo is running counts.
+func finish() -> void:
+	if total > 0.0:
+		_bank()
+
+
 func _reset() -> void:
 	total = 0.0
 	mult = 1.0

@@ -594,7 +594,7 @@ func _seastacks(v: Dictionary) -> void:
 
 
 func _volcano_view(v: Dictionary, dir: Vector3) -> void:
-	_spot("Heart of Fire", v["eye"], dir * 900.0 + Vector3(0, 190.0, 0))
+	_spot("Heart of Fire", v["eye"], dir * 1170.0 + Vector3(0, 260.0, 0))
 
 
 func _sky_lanterns(v: Dictionary) -> void:
@@ -794,11 +794,11 @@ func _backdrop(style: String, peak_dir: Vector3) -> void:
 	if style in ["alps", "fjord", "fuji", "karst"]:
 		_far_forest(mat, near_pts, seg, rings, low)
 	if style == "fuji":
-		_cone(mat, peak_dir * 1050.0, 540.0, 410.0, Color(0.30, 0.31, 0.50), peak, 0.0)
+		_cone(mat, peak_dir * 1170.0, 420.0, 440.0, Color(0.30, 0.31, 0.50), peak, 0.0)
 	elif style == "volcano":
-		var at := peak_dir * 940.0
-		_cone(mat, at, 500.0, 330.0, rock, Color(0.20, 0.12, 0.11), 1.0)
-		var top := at + Vector3(0, 320.0, 0)
+		var at := peak_dir * 1170.0
+		_cone(mat, at, 420.0, 420.0, rock, Color(0.20, 0.12, 0.11), 1.0)
+		var top := at + Vector3(0, 410.0, 0)
 		_mist(top, Vector3(24, 6, 24), 60, 46.0, Color(0.16, 0.11, 0.11, 0.55), 17.0)
 		_mist(top, Vector3(20, 2, 20), 50, 3.0, Color(1.0, 0.45, 0.08, 0.95), 26.0)
 

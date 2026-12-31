@@ -55,6 +55,8 @@ func begin() -> void:
 	var secs := float(Modes.get_mode(mode)["secs"])
 	if secs > 0.0:
 		time_left = secs
+	if world._style != null:
+		world._style.finish()      # a combo from before the round does not count towards it
 	_style_base = world._style.session if world._style != null else 0
 	_clear_ghost()
 	_rec = []
@@ -108,7 +110,9 @@ func tick(delta: float, car: Node3D) -> String:
 		"coins", "stunt", "photo":
 			time_left = maxf(0.0, secs - clock)
 			if mode == "stunt" and world._style != null:
-				score = world._style.session - _style_base
+				if time_left <= 0.3:
+					world._style.finish()
+				score = world._style.live() - _style_base
 			elif mode == "photo":
 				score = shots.size()
 			_report(delta)

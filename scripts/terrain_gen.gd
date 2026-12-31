@@ -16,7 +16,7 @@ const ROAD_HALF := 8.5  # metres from the centre line that are fully road
 const ROAD_BLEND := 22.0  # metres over which the shoulder melts into the hills
 const MAP_PX := 256
 const DEPTH_PX := 384
-const VERSION := 3  # bump whenever the output changes: old cache files are then ignored
+const VERSION := 5  # bump whenever the output changes: old cache files are then ignored
 const KEEP_FILES := 6
 
 var map_idx := 0
@@ -354,7 +354,9 @@ func _build_maps() -> void:
 			).normalized()
 			var c := surf_color(sid[a])
 			if h < water_level:
-				c = Color(0.15, 0.32, 0.45)
+				c = Color(0.20, 0.45, 0.66)
+			elif road_lookup(x, z).x > 0.5:
+				c = Color(0.86, 0.73, 0.50)
 			var shade := clampf(0.55 + 0.7 * nrm.dot(light), 0.35, 1.15)
 			c = Color(c.r * shade, c.g * shade, c.b * shade)
 			c = c.lerp(Color(0.08, 0.09, 0.11), smoothstep(HALF * 0.78, HALF, sqrt(x * x + z * z)))
@@ -406,7 +408,7 @@ func _plan_gates() -> void:
 		var pos := Vector3.ZERO
 		for _try in 60:
 			var a := a0 + k * TAU / K + rng.randf_range(-0.16, 0.16)
-			var r := HALF * rng.randf_range(0.40, 0.80)
+			var r := HALF * rng.randf_range(0.36, 0.66)
 			var x := cos(a) * r
 			var z := sin(a) * r
 			pos = Vector3(x, base_height(x, z), z)
@@ -565,6 +567,17 @@ static func _reap(all: bool = false) -> void:
 		if all or not t.is_alive():
 			t.wait_to_finish()
 			_jobs.erase(key)
+
+
+## Once the meshes are on the GPU the vertex arrays are dead weight: drop them (the disk cache brings them back).
+static func release(gen: RefCounted) -> void:
+	_mutex.lock()
+	for key: String in _ready_data.keys():
+		if _ready_data[key] == gen:
+			_ready_data.erase(key)
+	_mutex.unlock()
+	gen.chunks = []
+	gen.depth_rf = PackedByteArray()
 
 
 static func shutdown() -> void:

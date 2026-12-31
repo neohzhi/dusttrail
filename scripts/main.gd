@@ -10,6 +10,7 @@ const Modes := preload("res://scripts/modes.gd")
 const PlaySelect := preload("res://scripts/play_select.gd")
 const SettingsUI := preload("res://scripts/settings_ui.gd")
 const TerrainGen := preload("res://scripts/terrain_gen.gd")
+const LoadingScreen := preload("res://scripts/loading_screen.gd")
 const Assets := preload("res://scripts/assets.gd")
 const GfxTex := preload("res://scripts/gfx_tex.gd")
 const Sfx := preload("res://scripts/sfx.gd")
@@ -18,7 +19,7 @@ var _menu: Control
 var _garage: Control
 var _name_edit: LineEdit
 var _ip_edit: LineEdit
-var _select: CanvasLayer
+var _select: Control
 var _cfg := {"mode": "race", "map": 0, "laps": 2, "tod": -1, "seed": 1337}
 var _ev_pic: TextureRect
 var _ev_mode: Label
@@ -197,7 +198,7 @@ func _shot_plan(spec: String) -> void:
 	elif spec.begins_with("vista"):
 		# vista[:0,2]  captures the framed view of those photo spots (all of them without a list)
 		Settings.data["adaptive"] = false      # capture at full quality on any machine
-		Settings.gov_level = 0
+		Settings.dyn_scale = 1.0
 		for i in 12:
 			await get_tree().process_frame
 		var want: Array = []
@@ -317,32 +318,6 @@ func _garage_test() -> void:
 
 
 # ------------------------------------------------------------------ menu
-func _card(parent: Node, title: String) -> VBoxContainer:
-	var p := PanelContainer.new()
-	parent.add_child(p)
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 10)
-	p.add_child(v)
-	v.add_child(UiTheme.heading(title))
-	return v
-
-
-func _big_button(text: String, primary: bool = false) -> Button:
-	var b := Button.new()
-	b.text = text
-	if primary:
-		b.theme_type_variation = "PrimaryButton"
-	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	b.custom_minimum_size = Vector2(290, 52 if primary else 40)
-	return b
-
-
-func _panel(width: float) -> PanelContainer:
-	var p := PanelContainer.new()
-	p.custom_minimum_size = Vector2(width, 0)
-	return p
-
-
 func _vscroll(parent: Control) -> VBoxContainer:
 	var sc := ScrollContainer.new()
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -354,17 +329,8 @@ func _vscroll(parent: Control) -> VBoxContainer:
 	return v
 
 
-func _nav_button(text: String, primary: bool = false) -> Button:
-	var b := Button.new()
-	b.text = text
-	if primary:
-		b.theme_type_variation = "PrimaryButton"
-	b.custom_minimum_size = Vector2(0, 52 if primary else 44)
-	return b
-
-
-## Home screen. Everything is laid out with containers on a 1280x720 logical canvas (the window only ever adds room),
-## so nothing can overlap or be cut off; long lists scroll.
+## Home screen: navigation on the left, your career and the next event on the right, the truck in the middle.
+## Everything sits in containers, so text and buttons can never overlap; multiplayer opens in its own dialog.
 func _build_menu() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
@@ -372,185 +338,165 @@ func _build_menu() -> void:
 	_menu.theme = UiTheme.make_theme()
 	UiTheme.full_rect(_menu)
 	layer.add_child(_menu)
-
 	_menu_preview = Showroom.new()
 	UiTheme.full_rect(_menu_preview)
 	_menu.add_child(_menu_preview)
-
+	for side: Array in [[0.0, 0.42, false], [0.62, 1.0, true]]:      # soft scrims keep text readable over the 3D view
+		var grad := Gradient.new()
+		grad.set_color(0, Color(0.02, 0.03, 0.06, 0.0 if side[2] else 0.86))
+		grad.set_color(1, Color(0.02, 0.03, 0.06, 0.70 if side[2] else 0.0))
+		var gt := GradientTexture2D.new()
+		gt.gradient = grad
+		var shade := TextureRect.new()
+		shade.texture = gt
+		shade.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		shade.anchor_left = side[0]
+		shade.anchor_right = side[1]
+		shade.anchor_bottom = 1.0
+		_menu.add_child(shade)
 	var margin := MarginContainer.new()
 	UiTheme.full_rect(margin)
 	for side in ["left", "right"]:
-		margin.add_theme_constant_override("margin_" + side, 22)
-	margin.add_theme_constant_override("margin_top", 14)
-	margin.add_theme_constant_override("margin_bottom", 14)
+		margin.add_theme_constant_override("margin_" + side, 32)
+	margin.add_theme_constant_override("margin_top", 20)
+	margin.add_theme_constant_override("margin_bottom", 18)
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_menu.add_child(margin)
 	var page := VBoxContainer.new()
 	page.add_theme_constant_override("separation", 12)
 	page.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_child(page)
-
-	# ---------------- top bar: brand + profile
-	var top := HBoxContainer.new()
-	page.add_child(top)
-	var brand := VBoxContainer.new()
-	brand.add_theme_constant_override("separation", -6)
-	top.add_child(brand)
-	var logo := RichTextLabel.new()
-	logo.bbcode_enabled = true
-	logo.fit_content = true
-	logo.scroll_active = false
-	logo.autowrap_mode = TextServer.AUTOWRAP_OFF
-	logo.custom_minimum_size = Vector2(320, 0)
-	logo.add_theme_font_override("normal_font", UiTheme.display_font())
-	logo.add_theme_font_size_override("normal_font_size", 50)
-	logo.text = "[color=#f4f1ea]DUST[/color] [color=#ff5a2c]TRAIL[/color]"
-	brand.add_child(logo)
-	var tag := Label.new()
-	tag.text = "OFF-ROAD RACING  //  LAN CO-OP"
-	tag.add_theme_font_size_override("font_size", 14)
-	tag.add_theme_color_override("font_color", UiTheme.ICE)
-	brand.add_child(tag)
-	var sp := Control.new()
-	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	top.add_child(sp)
-	_build_career(top)
-
-	# ---------------- middle: navigation | showroom | event setup
 	var mid := HBoxContainer.new()
 	mid.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	mid.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	page.add_child(mid)
 
-	var left := _panel(300)
+	# ---- left column: brand, navigation, challenges
+	var left := VBoxContainer.new()
+	left.custom_minimum_size = Vector2(360, 0)
+	left.add_theme_constant_override("separation", 8)
+	left.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	mid.add_child(left)
-	var nav := _vscroll(left)
-	var play := _nav_button("PLAY", true)
+	var brand := HBoxContainer.new()
+	brand.add_theme_constant_override("separation", 14)
+	left.add_child(brand)
+	for part: Array in [["DUST", UiTheme.TEXT], ["TRAIL", UiTheme.ACCENT]]:
+		var word := Label.new()
+		word.text = part[0]
+		word.add_theme_font_override("font", UiTheme.display_font())
+		word.add_theme_font_size_override("font_size", 66)
+		word.add_theme_color_override("font_color", part[1])
+		brand.add_child(word)
+	var tag := UiTheme.heading("OFF-ROAD RACING   •   LAN CO-OP")
+	left.add_child(tag)
+	var top_gap := Control.new()
+	top_gap.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	top_gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	left.add_child(top_gap)
+	var play := UiTheme.nav_button("PLAY", "play", true, 60.0)
 	play.pressed.connect(_open_select)
-	nav.add_child(play)
-	_quick_btn = _nav_button("QUICK RACE")
+	left.add_child(play)
+	_quick_btn = UiTheme.nav_button("QUICK RACE", "bolt", false, 46.0)
 	_quick_btn.pressed.connect(_on_quick)
-	nav.add_child(_quick_btn)
-	var gbtn := _nav_button("GARAGE")
+	left.add_child(_quick_btn)
+	var gbtn := UiTheme.nav_button("GARAGE", "truck", false, 46.0)
 	gbtn.pressed.connect(_open_garage)
-	nav.add_child(gbtn)
-	var sbtn := _nav_button("SETTINGS & CONTROLS")
+	left.add_child(gbtn)
+	var mbtn := UiTheme.nav_button("MULTIPLAYER", "globe", false, 46.0)
+	mbtn.pressed.connect(func(): _join_modal.visible = true)
+	left.add_child(mbtn)
+	var sbtn := UiTheme.nav_button("SETTINGS", "gear", false, 46.0)
 	sbtn.pressed.connect(func(): _settings_page.visible = true)
-	nav.add_child(sbtn)
-	var qbtn := _nav_button("QUIT")
+	left.add_child(sbtn)
+	var qbtn := UiTheme.nav_button("QUIT", "power", false, 46.0)
 	qbtn.pressed.connect(_quit)
-	nav.add_child(qbtn)
-	nav.add_child(HSeparator.new())
-	nav.add_child(UiTheme.heading("CHALLENGES"))
-	_career_list = UiTheme.muted("", 16)
-	nav.add_child(_career_list)
-	Profile.changed.connect(_refresh_career)
-	_refresh_career()
+	left.add_child(qbtn)
+	var low_gap := Control.new()
+	low_gap.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	low_gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	left.add_child(low_gap)
 
-	var gap := Control.new()
-	gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	mid.add_child(gap)
+	var centre := Control.new()
+	centre.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	centre.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mid.add_child(centre)
 
-	var right := _panel(440)
+	# ---- right column: career, next event
+	var right := VBoxContainer.new()
+	right.custom_minimum_size = Vector2(392, 0)
+	right.add_theme_constant_override("separation", 12)
+	right.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	mid.add_child(right)
-	var rbox := VBoxContainer.new()
-	right.add_child(rbox)
-	var tabs := TabContainer.new()
-	tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	rbox.add_child(tabs)
-
-	var play_p := MarginContainer.new()
-	play_p.name = "EVENT"
-	tabs.add_child(play_p)
-	var host := _vscroll(play_p)
+	_build_career(right)
+	var push := Control.new()
+	push.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	push.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	right.add_child(push)
+	var card := PanelContainer.new()
+	right.add_child(card)
+	var ev := VBoxContainer.new()
+	ev.add_theme_constant_override("separation", 6)
+	card.add_child(ev)
+	ev.add_child(UiTheme.heading("NEXT EVENT"))
 	_ev_pic = TextureRect.new()
 	_ev_pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_ev_pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	_ev_pic.custom_minimum_size = Vector2(0, 190)
+	_ev_pic.custom_minimum_size = Vector2(0, 150)
 	_ev_pic.clip_contents = true
-	host.add_child(_ev_pic)
+	ev.add_child(_ev_pic)
 	_ev_mode = Label.new()
 	_ev_mode.add_theme_font_override("font", UiTheme.display_font())
-	_ev_mode.add_theme_font_size_override("font_size", 30)
-	host.add_child(_ev_mode)
+	_ev_mode.add_theme_font_size_override("font_size", 32)
+	ev.add_child(_ev_mode)
 	_ev_map = UiTheme.heading("")
-	host.add_child(_ev_map)
+	ev.add_child(_ev_map)
 	_ev_info = UiTheme.muted("", 15)
-	_ev_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	host.add_child(_ev_info)
-	var change := _nav_button("CHANGE MODE / MAP")
-	change.pressed.connect(_open_select)
-	host.add_child(change)
-
-	var join_p := MarginContainer.new()
-	join_p.name = "JOIN"
-	tabs.add_child(join_p)
-	var join := VBoxContainer.new()
-	join_p.add_child(join)
-	join.add_child(UiTheme.heading("GAMES ON THIS NETWORK"))
-	_host_list = ItemList.new()
-	_host_list.custom_minimum_size = Vector2(0, 100)
-	_host_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_host_list.item_activated.connect(func(_i): _on_join_selected())
-	join.add_child(_host_list)
-	var jb := _nav_button("JOIN SELECTED", true)
-	jb.pressed.connect(_on_join_selected)
-	join.add_child(jb)
-	join.add_child(UiTheme.heading("OR CONNECT BY IP"))
-	var ip_row := HBoxContainer.new()
-	join.add_child(ip_row)
-	_ip_edit = LineEdit.new()
-	_ip_edit.placeholder_text = "host IP, e.g. 192.168.1.20"
-	_ip_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ip_row.add_child(_ip_edit)
-	var ip_btn := Button.new()
-	ip_btn.text = "JOIN"
-	ip_btn.pressed.connect(_on_join_ip)
-	ip_row.add_child(ip_btn)
-
-	# start buttons are pinned under the tabs so they can never scroll out of reach
+	ev.add_child(_ev_info)
 	var hrow := HBoxContainer.new()
-	rbox.add_child(hrow)
-	_solo_btn = _nav_button("SOLO vs AI", true)
+	hrow.add_theme_constant_override("separation", 10)
+	ev.add_child(hrow)
+	_solo_btn = Button.new()
+	_solo_btn.theme_type_variation = "PrimaryButton"
 	_solo_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_solo_btn.pressed.connect(_on_solo)
 	hrow.add_child(_solo_btn)
-	_host_btn = _nav_button("HOST LAN", true)
+	_host_btn = Button.new()
 	_host_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_host_btn.pressed.connect(_on_host)
 	hrow.add_child(_host_btn)
-	tabs.tab_changed.connect(func(i: int): hrow.visible = (i == 0))
+	var change := Button.new()
+	change.text = "Change mode or map"
+	change.pressed.connect(_open_select)
+	ev.add_child(change)
 
-	# ---------------- bottom bar: driver, truck, network
+	# ---- footer: driver, truck, status, network
 	var bottom := PanelContainer.new()
+	bottom.theme_type_variation = "InnerPanel"
 	page.add_child(bottom)
 	var foot := HBoxContainer.new()
 	foot.add_theme_constant_override("separation", 14)
 	bottom.add_child(foot)
-	var dl := Label.new()
-	dl.text = "DRIVER"
-	dl.add_theme_color_override("font_color", UiTheme.ICE)
+	var dl := UiTheme.heading("DRIVER")
 	foot.add_child(dl)
 	_name_edit = LineEdit.new()
 	_name_edit.placeholder_text = "Your name"
 	_name_edit.text = str(Settings.v("player_name"))
 	_name_edit.text_changed.connect(func(t: String): Settings.set_v("player_name", t.strip_edges() if t.strip_edges() != "" else "Driver"))
 	_name_edit.max_length = 16
-	_name_edit.custom_minimum_size = Vector2(190, 0)
+	_name_edit.custom_minimum_size = Vector2(200, 0)
 	foot.add_child(_name_edit)
 	_truck_name = Label.new()
 	_truck_name.add_theme_font_override("font", UiTheme.display_font())
-	_truck_name.add_theme_font_size_override("font_size", 28)
+	_truck_name.add_theme_font_size_override("font_size", 26)
 	foot.add_child(_truck_name)
-	_truck_paint = Label.new()
-	_truck_paint.add_theme_color_override("font_color", UiTheme.MUTED)
+	_truck_paint = UiTheme.muted("", 15)
+	_truck_paint.autowrap_mode = TextServer.AUTOWRAP_OFF
 	foot.add_child(_truck_paint)
 	_status = Label.new()
 	_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_status.clip_text = true
-	_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_color_override("font_color", Color("ffb08a"))
 	foot.add_child(_status)
 	var ips := Label.new()
@@ -559,14 +505,82 @@ func _build_menu() -> void:
 	ips.tooltip_text = "  /  ".join(host_ips)
 	ips.mouse_filter = Control.MOUSE_FILTER_PASS
 	ips.add_theme_color_override("font_color", UiTheme.MUTED)
-	ips.add_theme_font_size_override("font_size", 16)
+	ips.add_theme_font_size_override("font_size", 15)
 	foot.add_child(ips)
 
+	_build_join_modal()
+	var picker_layer := CanvasLayer.new()
+	picker_layer.layer = 7
+	add_child(picker_layer)
 	_select = PlaySelect.new()
-	add_child(_select)
+	picker_layer.add_child(_select)
 	_select.confirmed.connect(_on_event_chosen)
 	_load_cfg()
 	_apply_cfg()
+
+
+var _join_modal: Control
+
+
+func _build_join_modal() -> void:
+	_join_modal = Control.new()
+	UiTheme.full_rect(_join_modal)
+	_join_modal.visible = false
+	_menu.add_child(_join_modal)
+	var dim := ColorRect.new()
+	dim.color = Color(0.01, 0.015, 0.03, 0.80)
+	UiTheme.full_rect(dim)
+	_join_modal.add_child(dim)
+	var centre := CenterContainer.new()
+	UiTheme.full_rect(centre)
+	_join_modal.add_child(centre)
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(560, 0)
+	centre.add_child(panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	panel.add_child(box)
+	var head := HBoxContainer.new()
+	box.add_child(head)
+	var title := Label.new()
+	title.text = "MULTIPLAYER"
+	title.add_theme_font_override("font", UiTheme.display_font())
+	title.add_theme_font_size_override("font_size", 34)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	var close := Button.new()
+	close.text = "Close"
+	close.pressed.connect(func(): _join_modal.visible = false)
+	head.add_child(close)
+	box.add_child(UiTheme.heading("GAMES ON THIS NETWORK"))
+	_host_list = ItemList.new()
+	_host_list.custom_minimum_size = Vector2(0, 170)
+	_host_list.item_activated.connect(func(_i): _on_join_selected())
+	box.add_child(_host_list)
+	var jb := Button.new()
+	jb.text = "JOIN SELECTED"
+	jb.theme_type_variation = "PrimaryButton"
+	jb.pressed.connect(_on_join_selected)
+	box.add_child(jb)
+	box.add_child(UiTheme.heading("OR CONNECT BY IP ADDRESS"))
+	var ip_row := HBoxContainer.new()
+	ip_row.add_theme_constant_override("separation", 10)
+	box.add_child(ip_row)
+	_ip_edit = LineEdit.new()
+	_ip_edit.placeholder_text = "e.g. 192.168.1.20"
+	_ip_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ip_row.add_child(_ip_edit)
+	var ip_btn := Button.new()
+	ip_btn.text = "Join"
+	ip_btn.custom_minimum_size = Vector2(110, 0)
+	ip_btn.pressed.connect(_on_join_ip)
+	ip_row.add_child(ip_btn)
+	var host := Button.new()
+	host.text = "Host a game with the next event"
+	host.pressed.connect(func():
+		_join_modal.visible = false
+		_on_host())
+	box.add_child(host)
 
 
 func _build_settings_page() -> void:
@@ -666,28 +680,33 @@ func _on_quick() -> void:
 	_on_solo()
 
 
-## Profile chip in the top bar: level, cash, XP progress.
+## Career card: level, money, experience and today's challenges.
 func _build_career(parent: Control) -> void:
 	var p := PanelContainer.new()
-	p.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	parent.add_child(p)
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 4)
+	v.add_theme_constant_override("separation", 6)
 	p.add_child(v)
 	_career_lbl = Label.new()
-	_career_lbl.add_theme_font_size_override("font_size", 19)
+	_career_lbl.add_theme_font_override("font", UiTheme.display_font())
+	_career_lbl.add_theme_font_size_override("font_size", 26)
 	_career_lbl.add_theme_color_override("font_color", UiTheme.SAND)
 	v.add_child(_career_lbl)
 	_career_bar = ProgressBar.new()
 	_career_bar.show_percentage = false
 	_career_bar.min_value = 0.0
 	_career_bar.max_value = 1.0
-	_career_bar.custom_minimum_size = Vector2(260, 7)
+	_career_bar.custom_minimum_size = Vector2(0, 7)
 	v.add_child(_career_bar)
+	v.add_child(UiTheme.heading("CHALLENGES"))
+	_career_list = UiTheme.muted("", 14)
+	v.add_child(_career_list)
+	Profile.changed.connect(_refresh_career)
+	_refresh_career()
 
 
 func _refresh_career() -> void:
-	if _career_lbl == null or _career_list == null:
+	if _career_lbl == null or _career_list == null or not is_instance_valid(_career_lbl):
 		return
 	_career_lbl.text = "LEVEL %d      $%d      %d XP" % [Profile.level(), Profile.cash, Profile.xp]
 	_career_bar.value = Profile.level_progress()
@@ -718,7 +737,8 @@ func _start(ai: bool) -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_launch(ai)
-	veil.queue_free()
+	if not Net.in_game:
+		veil.queue_free()      # hosting failed: the menu shows why
 	_starting = false
 
 
@@ -735,23 +755,16 @@ func _launch(ai: bool) -> void:
 var _starting := false
 
 
+var _veil: CanvasLayer
+
+
 func _loading_veil(map_name: String) -> CanvasLayer:
-	var layer := CanvasLayer.new()
-	layer.layer = 100
-	var bg := ColorRect.new()
-	bg.color = Color(0.03, 0.05, 0.08, 0.93)
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	layer.add_child(bg)
-	var lbl := Label.new()
-	lbl.text = "LOADING  %s" % map_name.to_upper()
-	lbl.theme_type_variation = "HeaderLarge"
-	lbl.add_theme_font_size_override("font_size", 40)
-	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	lbl.set_anchors_preset(Control.PRESET_FULL_RECT)
-	layer.add_child(lbl)
-	add_child(layer)
-	return layer
+	if _veil != null and is_instance_valid(_veil) and not _veil.is_queued_for_deletion():
+		return _veil
+	_veil = LoadingScreen.new()
+	add_child(_veil)
+	_veil.setup(map_name)
+	return _veil
 
 
 ## While the menu is up, do the slow loading early (a little each frame) and generate the chosen map's
@@ -863,30 +876,38 @@ func _refresh_hosts() -> void:
 
 
 func _on_game_started(_seed: int) -> void:
-	if _quick_start:
-		_quick_start = false
-		get_tree().create_timer(2.5).timeout.connect(func():
-			if Net.in_game and Net.is_host:
-				Net.host_start_race())
+	var quick := _quick_start
+	_quick_start = false
 	Music.play_theme(str(Maps.get_map(Net.map_idx)["name"]))
 	_menu.visible = false
 	_garage.visible = false
 	Net.stop_listening()
 	if _world != null:
 		_world.queue_free()
+	var veil := _loading_veil(str(Maps.get_map(Net.map_idx)["name"]))
 	_world = Node3D.new()
 	_world.name = "World"
 	_world.set_script(load("res://scripts/world.gd"))
 	var t_build := Time.get_ticks_msec()
-	add_child(_world)   # world.gd builds terrain / props / HUD synchronously in _ready
+	_world.build_progress.connect(veil.progress)
+	_world.built.connect(func():
+		veil.finish()
+		if quick:
+			get_tree().create_timer(2.5).timeout.connect(func():
+				if Net.in_game and Net.is_host:
+					Net.host_start_race())
+		if _perf_frames > 0:
+			print("PERF build_ms=", Time.get_ticks_msec() - t_build)
+			_perf_tree()
+			_perf_run())
+	add_child(_world)   # world.gd builds itself in stages so the loading bar keeps moving
 	_world.leave_requested.connect(func(): _back_to_menu(""))
-	if _perf_frames > 0:
-		print("PERF build_ms=", Time.get_ticks_msec() - t_build)
-		_perf_tree()
-		_perf_run()
 
 
 func _back_to_menu(msg: String, is_error: bool = false) -> void:
+	if _veil != null and is_instance_valid(_veil):
+		_veil.queue_free()
+		_veil = null
 	if _world != null:
 		_world.queue_free()
 		_world = null
@@ -913,7 +934,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		var path := "%s/dusttrail_%s.png" % [dir, Time.get_datetime_string_from_system().replace(":", "-")]
 		get_viewport().get_texture().get_image().save_png(path)
 	elif event.is_action_pressed("pause") and not Net.in_game:
-		if _settings_page.visible:
+		if _join_modal.visible:
+			_join_modal.visible = false
+		elif _settings_page.visible:
 			_settings_page.visible = false
 		elif _garage.visible:
 			_close_garage()

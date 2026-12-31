@@ -12,6 +12,8 @@ uniform float lava = 0.0;
 // meadows: the ground takes the grass colours wherever blades grow, so near and far read as one field
 uniform sampler2D veg_mask : filter_linear, repeat_disable;
 uniform float world_half = 640.0;
+uniform vec4 forest_floor : source_color = vec4(0.12, 0.24, 0.10, 1.0);
+uniform float forest_amt = 0.0;   // the steep outer rim is wooded: its ground reads as undergrowth, not bare rock
 uniform float grid_n = 401.0;
 uniform vec4 grass_lo : source_color = vec4(0.2, 0.5, 0.15, 1.0);
 uniform vec4 grass_hi : source_color = vec4(0.5, 0.75, 0.2, 1.0);
@@ -122,6 +124,8 @@ void fragment() {
 	rough = mix(rough, 0.22 + 0.25 * m1.b, mud); spec = mix(spec, 0.6, mud);
 	// snow
 	col = mix(col, snow_tint.rgb * (0.82 + 0.22 * m2.r), snow * 0.62);
+	float woods = smoothstep(476.0, 525.0, length(p) + (gnoise(p * 0.05) - 0.5) * 30.0) * forest_amt;
+	col = mix(col, forest_floor.rgb * (0.65 + 0.7 * gnoise(p * 0.19)), woods);
 	rough = mix(rough, 0.62, snow);
 	float sparkle = 0.0;
 	if (snow > 0.05 && near_f > 0.01) { sparkle = step(0.9935, vnoise(p * 40.0 + VIEW.xy * 14.0)) * snow * near_f; }

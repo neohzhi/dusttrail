@@ -10,7 +10,7 @@ const QUALITY_NAMES := ["Low", "Medium", "High", "Ultra"]
 var data: Dictionary = {
 	"quality": 2, "mouse_sens": 1.0, "invert_y": false, "cam_shake": true, "mph": false,
 	"master": 0.8, "engine": 0.8, "sfx": 0.8, "music": 0.7, "bots": 3, "post_fx": true, "fullscreen": false, "vsync": true,
-	"player_name": "Driver", "fov": 0.0, "hints": true, "show_fps": false, "fx": true, "adaptive": true,
+	"player_name": "Driver", "fov": 0.0, "hints": true, "road": 0.5, "show_fps": false, "fx": true, "adaptive": true, "gfx_v": 2,
 }
 var rebinds: Dictionary = {}   # action -> {"kind": "key"|"mouse", "code": int}
 
@@ -51,7 +51,48 @@ func shadows_on() -> bool:
 
 
 func msaa() -> int:
-	return [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X, Viewport.MSAA_4X][quality()]
+	return [Viewport.MSAA_DISABLED, Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X][quality()]
+
+
+## Resolution the 3D view is drawn at (the HUD stays sharp). The governor only ever touches this.
+var dyn_scale := 1.0
+
+
+func render_scale() -> float:
+	return clampf([0.62, 0.77, 0.87, 1.0][quality()] * dyn_scale, 0.5, 1.0)
+
+
+## Resolution scale (FSR upscaling), anti-aliasing and shadow budget for the current quality level.
+func apply_viewport(vp: Viewport) -> void:
+	var q := quality()
+	var s := render_scale()
+	var rd := RenderingServer.get_rendering_device() != null
+	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if rd and s < 0.999 else Viewport.SCALING_3D_MODE_BILINEAR
+	vp.scaling_3d_scale = s
+	vp.msaa_3d = msaa()
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if rd and q <= 1 else Viewport.SCREEN_SPACE_AA_DISABLED
+	vp.mesh_lod_threshold = [4.0, 2.0, 1.0, 1.0][q]
+	RenderingServer.directional_shadow_atlas_set_size([1024, 2048, 2048, 4096][q], true)
+	var soft: int = [RenderingServer.SHADOW_QUALITY_HARD, RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW,
+		RenderingServer.SHADOW_QUALITY_SOFT_LOW, RenderingServer.SHADOW_QUALITY_SOFT_HIGH][q]
+	RenderingServer.directional_soft_shadow_filter_set_quality(soft)
+	if rd:
+		RenderingServer.environment_set_ssao_quality(
+			RenderingServer.ENV_SSAO_QUALITY_LOW if q < 3 else RenderingServer.ENV_SSAO_QUALITY_HIGH, q < 3, 0.5, 2, 50.0, 300.0)
+
+
+## First run: pick a level that suits the graphics chip instead of assuming a fast one.
+func detect_quality() -> int:
+	var gpu := RenderingServer.get_video_adapter_name().to_lower()
+	if gpu == "":
+		return 2
+	for weak in ["intel", "uhd", "iris", "vega 8", "vega 3", "radeon(tm) graphics", "mx1", "mx2", "mx3", "gt 7", "gt 10", "llvmpipe"]:
+		if gpu.contains(weak):
+			return 0
+	for modest in ["1050", "1030", "1650", "940", "950", "960", "750", "760", "rx 550", "rx 560", "mx4", "mx5"]:
+		if gpu.contains(modest):
+			return 1
+	return 2
 
 
 func particles_on() -> bool:
@@ -60,12 +101,12 @@ func particles_on() -> bool:
 
 ## Detail level for the extra world effects (tyre tracks, weather, splashes): 0 = off ... 3 = Ultra.
 func fx_level() -> int:
-	return 0 if (not bool(data["fx"]) or gov_level >= 3) else quality()
+	return 0 if not bool(data["fx"]) else quality()
 
 
 ## Particle count for the weather layer by quality (Low = none).
 func weather_amount() -> int:
-	return int([0, 140, 260, 420][fx_level()] * [1.0, 1.0, 0.5, 0.0][gov_level])
+	return [0, 140, 260, 420][fx_level()]
 
 
 ## Runtime level of the adaptive-performance governor (0 = full detail ... 3 = lowest). Never saved.
@@ -94,10 +135,14 @@ func save_all() -> void:
 
 
 func load_all() -> void:
+	data["quality"] = detect_quality()
 	var cf := ConfigFile.new()
 	if cf.load(PATH) != OK:
 		return
+	var old_gfx: bool = not cf.has_section_key("settings", "gfx_v")   # saved before the levels were rebuilt
 	for k in data.keys():
+		if k == "quality" and old_gfx:
+			continue
 		if cf.has_section_key("settings", k):
 			data[k] = cf.get_value("settings", k)
 	if cf.has_section("bindings"):

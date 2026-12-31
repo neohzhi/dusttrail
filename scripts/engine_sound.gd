@@ -56,18 +56,29 @@ func setup(positional: bool, parent: Node3D) -> void:
 ## (road-noise level, road-noise brightness 0..1) for a surface id.
 static func surface_noise(id: int) -> Vector2:
 	match id:
-		1: return Vector2(0.55, 0.12)      # mud: soft, wet
-		2: return Vector2(0.25, 0.7)       # ice: thin hiss
-		3: return Vector2(0.5, 0.45)       # sand: hiss
-		4: return Vector2(0.6, 0.5)        # rock
-		5: return Vector2(0.4, 0.2)        # snow: muffled crunch
-		6: return Vector2(0.95, 0.65)      # gravel: loud crunch
-		7: return Vector2(0.6, 0.55)       # hardpack
-		8: return Vector2(0.65, 0.3)       # dirt
-	return Vector2(0.45, 0.25)             # grass
+		1: return Vector2(0.30, 0.08)     # mud: soft, wet
+		2: return Vector2(0.12, 0.35)     # ice: faint hiss
+		3: return Vector2(0.22, 0.18)     # sand
+		4: return Vector2(0.28, 0.18)     # rock
+		5: return Vector2(0.20, 0.09)     # snow: muffled
+		6: return Vector2(0.34, 0.16)     # gravel: a low rumble, not a hiss
+		7: return Vector2(0.28, 0.18)     # hardpack
+		8: return Vector2(0.28, 0.13)     # dirt
+	return Vector2(0.22, 0.10)             # grass
 
 
 func _process(delta: float) -> void:
+	# another truck out of earshot: do not synthesise 22,000 samples a second that nobody hears
+	if _player is AudioStreamPlayer3D:
+		var cam := get_viewport().get_camera_3d()
+		var near: bool = cam != null and cam.global_position.distance_to((_player as Node3D).global_position) < 95.0
+		if near != _player.playing:
+			if near:
+				_player.play()
+				_pb = _player.get_stream_playback()
+			else:
+				_player.stop()
+				_pb = null
 	if _pb == null:
 		return
 	var avail := _pb.get_frames_available()
@@ -83,8 +94,8 @@ func _process(delta: float) -> void:
 	var vol := (0.2 + 0.6 * throttle) * vol_eng * 0.5
 	var sn := surface_noise(surface)
 	var sp := clampf(speed / 28.0, 0.0, 1.0)
-	var road_lvl := (0.04 + 0.2 * sp) * sn.x * vol_eng * (0.15 if airborne else 1.0)
-	var road_cut := 0.05 + 0.4 * sn.y
+	var road_lvl := (0.008 + 0.07 * sp) * sn.x * vol_eng * float(Settings.v("road")) * 2.0 * (0.15 if airborne else 1.0)
+	var road_cut := 0.03 + 0.25 * sn.y
 	var wind_lvl := pow(clampf(speed / 40.0, 0.0, 1.0), 2.0) * 0.2 * vol_eng
 	var sq_target := clampf((slip - 3.5) / 7.0, 0.0, 1.0) * clampf(speed / 10.0, 0.0, 1.0)
 	if surface == 1 or surface == 3 or surface == 5:

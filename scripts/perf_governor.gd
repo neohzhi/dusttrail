@@ -1,14 +1,13 @@
 extends Node
-## Adaptive performance: if the frame rate stays clearly below target, lower the cheapest-to-lose detail step by step
-## (grass, shadow range, weather, then effects/shadows). When the game has been smooth for a long time it tries to step back up,
-## and if that immediately hurts it steps down again and stays there for a while (no flapping).
+## Dynamic resolution: if the frame rate stays clearly below target, draw the 3D view a little smaller (FSR upscales
+## it); step back up when it has been smooth for a while. Nothing is ever switched off, so nothing pops or hitches.
 
 signal level_changed(level: int, went_down: bool)
 
 const WARMUP := 10.0       # ignore the load phase
 const WINDOW := 2.0        # seconds per measurement window
 const DOWN_AFTER := 4.0    # seconds of bad windows before stepping down
-const UP_AFTER := 30.0     # seconds of smooth running before trying to step up
+const UP_AFTER := 20.0     # seconds of smooth running before trying to step up
 const LOCK_SECS := 120.0   # after a failed step-up, stay down this long
 
 var level := 0
@@ -79,6 +78,6 @@ func evaluate(fps: float, secs: float, target: float) -> void:
 
 func _set_level(n: int, went_down: bool) -> void:
 	level = clampi(n, 0, 3)
-	Settings.gov_level = level
-	Settings.changed.emit()
+	Settings.dyn_scale = [1.0, 0.9, 0.82, 0.74][level]
+	Settings.apply_viewport(get_viewport())
 	level_changed.emit(level, went_down)
