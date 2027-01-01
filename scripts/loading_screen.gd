@@ -8,6 +8,7 @@ var _bar: ProgressBar
 var _root: Control
 var _shown := 0.0
 var _goal := 0.02
+var done := false          # fading out: a new load must make its own screen, this one is about to free itself
 
 
 func setup(map_name: String) -> void:
@@ -64,6 +65,7 @@ func progress(f: float) -> void:
 
 
 func finish() -> void:
+	done = true
 	_bar.value = 1.0
 	var tw := create_tween()
 	tw.tween_property(_root, "modulate:a", 0.0, 0.35)

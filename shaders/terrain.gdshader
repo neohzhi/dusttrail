@@ -178,6 +178,30 @@ void fragment() {
 		nw = normalize(N + d * k * bump_f);
 		nw = normalize(nw + vec3(0.0, 0.0, cos(rip_ph)) * sand * (1.0 - road) * 0.22 * near_f);
 	}
+	// Close-up gravel: one stone per cell (no neighbour search, so it costs a couple of hashes), each with its own
+	// rounded normal so the low sun picks it out. It is gone before a stone gets small enough to shimmer.
+	float close_f = (1.0 - smoothstep(9.0, 30.0, dist)) * (1.0 - snow) * (1.0 - ice) * (1.0 - grassy) * (1.0 - rockm);
+	if (close_f > 0.01) {
+		for (int layer = 0; layer < 2; layer++) {
+			vec2 q = (layer == 0 ? p : ROT * p) * (layer == 0 ? 2.1 : 5.3);
+			vec2 cell = floor(q);
+			vec2 h2 = hash22(cell);
+			float size = 0.07 + 0.19 * h2.x * h2.x;
+			vec2 d = fract(q) - 0.5 - (hash22(cell + 31.7) - 0.5) * (1.0 - 2.0 * size);
+			// squash, turn and roughen each outline so no two stones read as the same round bead
+			float turn = h2.x * 6.2831;
+			vec2 e = vec2(cos(turn) * d.x + sin(turn) * d.y, cos(turn) * d.y - sin(turn) * d.x) * vec2(0.82, 1.35);
+			float stone = (1.0 - smoothstep(size * 0.7, size, length(e) + (vnoise(q * 7.0) - 0.5) * size * 0.9)) * step(0.52, h2.y) * close_f;
+			if (stone > 0.001) {
+				vec2 out_dir = layer == 0 ? d : d * ROT;
+				col = mix(col, col * (0.62 + 0.85 * fract(h2.x * 7.31)), stone);
+				nw = normalize(nw + vec3(out_dir.x, 0.0, out_dir.y) / size * 0.42 * stone);
+				rough = mix(rough, 0.6, stone * 0.5);
+			}
+			// contact shadow hugging the stone
+			col *= 1.0 - 0.18 * close_f * step(0.52, h2.y) * smoothstep(size * 1.55, size, length(d)) * (1.0 - stone);
+		}
+	}
 	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 4.0);
 	glow += rim_col.rgb * fres * (0.05 + 0.10 * (snow + ice)) * (1.0 - road);
 	NORMAL = (VIEW_MATRIX * vec4(nw, 0.0)).xyz;

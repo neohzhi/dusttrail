@@ -255,13 +255,13 @@ const PLAN := [
 	{"RockArch": 5, "PumpJack": 2, "Watchtower": 1, "Windmill": 1},
 ]
 
-## name -> [size, centre offset, clear radius, skirt size (or Vector3.ZERO)]
+## name -> [size, centre offset, clear radius, footprint (half width, back z, front z), foundation?, max ground drop]
 const LM := {
-	"Watchtower": [Vector3(3.2, 12.0, 3.2), Vector3(0, 6.0, 0), 9.0, Vector3.ZERO],
-	"Cabin": [Vector3(7.4, 4.6, 7.4), Vector3(0, 2.3, 0), 11.0, Vector3(6.6, 3.0, 6.6)],
-	"Windmill": [Vector3(2.6, 10.0, 2.6), Vector3(0, 5.0, 0), 9.0, Vector3.ZERO],
-	"RadioMast": [Vector3(3.6, 38.0, 3.6), Vector3(0, 19.0, 0), 12.0, Vector3(4.2, 3.0, 4.2)],
-	"PumpJack": [Vector3(9.5, 3.6, 3.4), Vector3(-1.2, 1.8, 0.2), 10.0, Vector3(4.0, 2.5, 1.8)],
+	"Watchtower": [Vector3(3.2, 12.0, 3.2), Vector3(0, 6.0, 0), 9.0, Vector3(1.8, -1.8, 1.8), false, 0.7],
+	"Cabin": [Vector3(7.4, 4.6, 7.4), Vector3(0, 2.3, 0), 11.0, Vector3(3.8, -3.7, 5.4), true, 1.5],
+	"Windmill": [Vector3(2.6, 10.0, 2.6), Vector3(0, 5.0, 0), 9.0, Vector3(1.5, -1.5, 1.5), false, 0.7],
+	"RadioMast": [Vector3(3.6, 38.0, 3.6), Vector3(0, 19.0, 0), 12.0, Vector3(3.6, -2.2, 2.2), true, 1.5],
+	"PumpJack": [Vector3(9.5, 3.6, 3.4), Vector3(-1.2, 1.8, 0.2), 10.0, Vector3(4.8, -1.8, 1.8), true, 1.3],
 }
 
 
@@ -277,7 +277,8 @@ static func landmarks(world: Node3D, parent: Node3D) -> void:
 		for n in int(plan[kind]):
 			var found := false
 			var pos := Vector3.ZERO
-			for _try in 90:
+			var yaw := 0.0
+			for _try in 260:
 				var a := rng.randf() * TAU
 				var r := rng.randf_range(110.0, half * 0.80)
 				var x := cos(a) * r
@@ -294,25 +295,36 @@ static func landmarks(world: Node3D, parent: Node3D) -> void:
 				for c in world._cp_pos:
 					if Vector2((c as Vector3).x - x, (c as Vector3).z - z).length() < 60.0:
 						ok = false
+				var turn := rng.randf() * TAU
+				if ok and LM.has(kind):
+					var foot: Vector3 = LM[kind][3]
+					var fit: Vector2 = world.ground_fit(x, z, turn, foot.x, foot.y, foot.z)
+					ok = fit.y - fit.x <= float(LM[kind][5]) and fit.x > world.water_level + 0.3
 				if ok:
+					yaw = turn
 					pos = Vector3(x, h, z)
 					found = true
 					break
 			if not found:
 				continue
 			spots.append(pos)
-			_spawn_landmark(world, parent, kind, pos, rng.randf() * TAU)
+			_spawn_landmark(world, parent, kind, pos, yaw)
 
 
 static func _spawn_landmark(world: Node3D, parent: Node3D, kind: String, pos: Vector3, yaw: float) -> void:
 	var gmin := pos.y
 	var gmax := pos.y
-	for i in 8:
-		var a := i * TAU / 8.0
-		var hh: float = world.height_at(pos.x + cos(a) * 4.5, pos.z + sin(a) * 4.5)
-		gmin = minf(gmin, hh)
-		gmax = maxf(gmax, hh)
-	var base_y := gmin + 0.1
+	if LM.has(kind):
+		var foot: Vector3 = LM[kind][3]
+		var fit: Vector2 = world.ground_fit(pos.x, pos.z, yaw, foot.x, foot.y, foot.z)
+		gmin = fit.x
+		gmax = fit.y
+	else:
+		for i in 8:
+			var a := i * TAU / 8.0
+			gmax = maxf(gmax, world.height_at(pos.x + cos(a) * 4.5, pos.z + sin(a) * 4.5))
+	# buildings stand on the high side of their plot (on a foundation); open towers let the slope take their feet
+	var base_y := gmax + 0.05 if LM.has(kind) and bool(LM[kind][4]) else gmin + 0.1
 	var mi: MeshInstance3D
 	if kind == "RockArch":
 		mi = Assets.part("rock_arch", "RockArch")
@@ -341,20 +353,22 @@ static func _spawn_landmark(world: Node3D, parent: Node3D, kind: String, pos: Ve
 	parent.add_child(mi)
 	var info: Array = LM[kind]
 	var body := Solid.node_body(parent, mi, kind)
-	var skirt_size: Vector3 = info[3]
-	if skirt_size != Vector3.ZERO:
+	if bool(info[4]):
+		var foot: Vector3 = info[3]
+		var bottom := gmin - 0.6
 		var sk := MeshInstance3D.new()
 		var bm := BoxMesh.new()
-		bm.size = Vector3(skirt_size.x, (base_y - gmin) + skirt_size.y, skirt_size.z)
+		bm.size = Vector3(foot.x * 2.0 - 0.4, base_y + 0.04 - bottom, foot.z - foot.y - 0.2)
 		sk.mesh = bm
-		var smat := StandardMaterial3D.new()
-		smat.albedo_color = Color(0.30, 0.29, 0.27)
-		smat.roughness = 0.95
-		sk.material_override = smat
-		sk.position = Vector3(pos.x, base_y - bm.size.y * 0.5 + 0.05, pos.z)
+		var rc: Color = world._map["rock_col"]
+		sk.material_override = Assets.rock_material((rc * 0.8).clamp(), (rc * 1.4).clamp(), (rc * 1.15).clamp(), 0.0)
+		var centre := Basis(Vector3.UP, yaw) * Vector3(0, 0, (foot.y + foot.z) * 0.5)
+		sk.position = Vector3(pos.x + centre.x, base_y + 0.04 - bm.size.y * 0.5, pos.z + centre.z)
 		sk.rotation.y = yaw
 		parent.add_child(sk)
 		Solid.mesh_body(parent, bm, sk.transform, kind)
+		mi.add_to_group("grounded")
+		mi.set_meta("plot", [foot, base_y, bottom])
 	world.add_exclusion(pos.x, pos.z, float(info[2]))
 	if kind == "Watchtower" or kind == "RadioMast":
 		var top := 12.0 if kind == "Watchtower" else 38.0

@@ -42,6 +42,7 @@ func _ready() -> void:
 	var gp := _page(tabs, "Gameplay")
 	_slider_row(gp, "Mouse sensitivity", "mouse_sens", 0.25, 3.0, 0.05, "%.2fx")
 	_slider_row(gp, "AI racers in solo races", "bots", 0.0, 4.0, 1.0, "%d")
+	_slider_row(gp, "AI skill: 0 Rookie, 1 Pro, 2 Legend", "ai_level", 0.0, 2.0, 1.0, "%d")
 	_toggle_row(gp, "Invert mouse Y", "invert_y")
 	_toggle_row(gp, "Camera shake and corner lean", "cam_shake")
 	_toggle_row(gp, "Speed in mph", "mph")

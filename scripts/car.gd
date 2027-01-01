@@ -1,6 +1,7 @@
 extends RigidBody3D
 ## 4x4 truck. The owner's PC simulates the physics; other PCs show a smoothed copy.
 
+const Teardown := preload("res://scripts/teardown.gd")
 const TruckDefs := preload("res://scripts/truck_defs.gd")
 const TruckLook := preload("res://scripts/truck_look.gd")
 const TruckAttach := preload("res://scripts/truck_attach.gd")
@@ -26,6 +27,7 @@ var is_local: bool = false
 var is_bot: bool = false              # AI racer (solo races): full physics on this PC, inputs from the world
 var bot_in := Vector3.ZERO            # x = throttle, y = brake, z = steering
 var bot_boost := false
+var bot_hand := false                   # AI handbrake, for drifting
 var locked: bool = false            # held on the grid during a race countdown
 var force_reel: bool = false
 var world: Node = null
@@ -564,8 +566,7 @@ func _physics_process(delta: float) -> void:
 		_surface_step()
 		Prof.e("c.surface_step")
 		Prof.b("c.winch_step")
-		if is_local:
-			_winch_step(delta)
+		_winch_step(delta)
 		Prof.e("c.winch_step")
 		var dv := (linear_velocity - _prev_vel).length()
 		if dv > 4.5:
@@ -681,7 +682,7 @@ func _drive(delta: float) -> void:
 		if _boost_idle > 1.2:
 			boost_energy = minf(BOOST_MAX, boost_energy + BOOST_REGEN * _boost_regen_k * delta)
 
-	var hand := not is_bot and not Net.ui_open and Input.is_action_pressed("handbrake")
+	var hand := bot_hand if is_bot else (not Net.ui_open and Input.is_action_pressed("handbrake"))
 	if locked:
 		_hold_t = _hold_t + delta if thr > 0.8 else 0.0
 		_was_locked = true
@@ -776,7 +777,7 @@ func grapple_hooked() -> bool:
 func _winch_step(delta: float) -> void:
 	if world == null:
 		return
-	if Input.is_action_just_pressed("grapple") and not Net.ui_open and not locked:
+	if is_local and Input.is_action_just_pressed("grapple") and not Net.ui_open and not locked:
 		if winch_kind >= 0:
 			_winch_release()
 		elif grapple_cooldown > 0.0:
@@ -799,7 +800,7 @@ func _winch_step(delta: float) -> void:
 	if grapple_age >= grapple_fly:
 		grapple_energy = maxf(0.0, grapple_energy - _grap_drain * delta)
 		if grapple_energy <= 0.0:
-			_winch_release("Grapple out of energy")
+			_winch_release("Grapple out of energy" if is_local else "")
 			return
 	var hook := hook_point()
 	var to := grapple_point - hook
@@ -825,7 +826,7 @@ func _winch_step(delta: float) -> void:
 	if grapple_age - grapple_fly > 1.4 and v_close < 1.2:
 		_grap_stuck += delta
 		if _grap_stuck > 0.9:
-			_winch_release("Hook slipped")
+			_winch_release("Hook slipped" if is_local else "")
 	else:
 		_grap_stuck = 0.0
 
@@ -841,7 +842,7 @@ func grapple_fire(point: Vector3) -> void:
 	winch_kind = 2
 	_grap_landed = false
 	_grap_stuck = 0.0
-	Net.set_grapple(true, point)
+	Net.set_grapple(true, point, peer_id if is_bot else 0)
 	world.grapple_fired(self)
 
 
@@ -849,7 +850,7 @@ func _winch_release(msg: String = "") -> void:
 	if winch_kind >= 0:
 		winch_kind = -1
 		grapple_cooldown = _grap_cd
-		Net.set_grapple(false)
+		Net.set_grapple(false, Vector3.ZERO, peer_id if is_bot else 0)
 		if msg != "" and world != null:
 			world.toast(msg)
 	angular_damp = 0.0
@@ -948,3 +949,8 @@ func _remote_step(delta: float) -> void:
 
 func _process(_delta: float) -> void:
 	_update_cockpit()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		Teardown.release(self)

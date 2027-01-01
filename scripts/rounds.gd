@@ -2,11 +2,20 @@ extends Node
 ## Client-side rules for the round modes: rush timer, coin / stunt / photo scoring, the elimination call-outs,
 ## the time-trial ghost and medals. The host only decides when a round ends and who won.
 
+const Teardown := preload("res://scripts/teardown.gd")
 const Modes := preload("res://scripts/modes.gd")
 const TruckDefs := preload("res://scripts/truck_defs.gd")
 const UiTheme := preload("res://scripts/ui_theme.gd")
 
 const RUSH_START := 30.0
+## Rush pays for the road actually ahead: the seconds a driver needs at a target pace that keeps rising.
+const RUSH_PACE := 23.0        # m/s (83 km/h) for the first gates
+const RUSH_PACE_UP := 0.6      # m/s faster with every gate
+const RUSH_PACE_MAX := 34.0    # m/s (122 km/h): from about gate 18 only a driver who winches and boosts keeps up
+
+
+static func rush_bonus(leg_metres: float, gate: int) -> float:
+	return clampf(leg_metres / minf(RUSH_PACE_MAX, RUSH_PACE + RUSH_PACE_UP * gate), 3.0, 20.0)
 const MEDALS := [["GOLD", 27.0, Color("ffd24a")], ["SILVER", 23.0, Color("d7dde6")], ["BRONZE", 19.0, Color("d8904c")]]   # name, lap speed m/s
 
 var world: Node3D
@@ -89,9 +98,9 @@ func tick(delta: float, car: Node3D) -> String:
 		"rush":
 			if progress > _last_gate:
 				_last_gate = progress
-				var bonus := maxf(9.0, 19.0 - 0.5 * progress)
+				var bonus := rush_bonus(world.leg_length(progress), progress)
 				time_left += bonus
-				world._feed.push("+%.0f s   gate %d" % [bonus, progress], UiTheme.GOOD)
+				world._feed.push("+%.1f s   gate %d" % [bonus, progress], UiTheme.GOOD)
 				world._play("checkpoint")
 			if not retired:
 				time_left -= delta
@@ -215,6 +224,7 @@ func _load_ghost() -> void:
 
 func _clear_ghost() -> void:
 	if _ghost != null and is_instance_valid(_ghost):
+		Teardown.release(_ghost)
 		_ghost.queue_free()
 	_ghost = null
 

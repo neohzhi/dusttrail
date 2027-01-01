@@ -1,6 +1,7 @@
 extends Node
 ## Menu + game flow.
 
+const Teardown := preload("res://scripts/teardown.gd")
 const GarageScript := preload("res://scripts/garage.gd")
 const TruckDefs := preload("res://scripts/truck_defs.gd")
 const UiTheme := preload("res://scripts/ui_theme.gd")
@@ -759,7 +760,7 @@ var _veil: CanvasLayer
 
 
 func _loading_veil(map_name: String) -> CanvasLayer:
-	if _veil != null and is_instance_valid(_veil) and not _veil.is_queued_for_deletion():
+	if _veil != null and is_instance_valid(_veil) and not _veil.is_queued_for_deletion() and not _veil.done:
 		return _veil
 	_veil = LoadingScreen.new()
 	add_child(_veil)
@@ -945,6 +946,8 @@ func _unhandled_input(event: InputEvent) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
 		_quit()
+	elif what == NOTIFICATION_PREDELETE:
+		Teardown.release(self)      # covers every way the game can end: world, garage and menu previews
 
 
 ## Tidy shutdown for the Quit button and the window's close button: free the running game

@@ -28,16 +28,19 @@ func setup(w: Node3D, night: bool) -> void:
 		_camp()
 	var lake: Vector3 = w.get("lake")
 	if lake.z > 0.0 and w.get("_map")["water_kind"] != "lava":
-		var p := _mooring(lake)
-		var body := _place("lakehouse", p, _rng.randf() * TAU, 1.0, "Lake house")
-		_solid_box(body, Vector3(0, 0.3, 0), Vector3(13.4, 1.6, 8.4))
-		_solid_box(body, Vector3(-1.4, 3.2, 0), Vector3(7.6, 4.2, 6.0))
-		w.add_solid(p.x, p.z, 8.5)
+		var moor := _mooring(lake)
+		if not moor.is_empty():
+			var p: Vector3 = moor[0]
+			var body := _place("lakehouse", p, float(moor[1]), 1.0, "Lake house")
+			_solid_box(body, Vector3(0, 0.3, 0), Vector3(13.4, 1.6, 8.4))
+			_solid_box(body, Vector3(-1.4, 3.2, 0), Vector3(7.6, 4.2, 6.0))
+			w.add_solid(p.x, p.z, 8.5)
 	_cottages(int(has[2]))
 
 
 ## Open water on the near side of the lake, off to one side of the hero view (so it never sits in the falls).
-func _mooring(lake: Vector3) -> Vector3:
+## Returns [position, yaw] with the whole hull over water, or nothing: a house floating on dry land is a buried house.
+func _mooring(lake: Vector3) -> Array:
 	var fwd := Vector2(1, 0)
 	var spots: Array = world.vistas.spots
 	if not spots.is_empty():
@@ -45,13 +48,22 @@ func _mooring(lake: Vector3) -> Vector3:
 		fwd = Vector2(d.x, d.z).normalized()
 	var side := Vector2(-fwd.y, fwd.x)
 	var c := Vector2(lake.x, lake.y)
-	var best := c - fwd * lake.z * 0.3
-	for o: Vector2 in [Vector2(0.45, 0.35), Vector2(-0.45, 0.35), Vector2(0.55, 0.1), Vector2(-0.55, 0.1)]:
+	var yaw := _rng.randf() * TAU
+	for o: Vector2 in [Vector2(0.45, 0.35), Vector2(-0.45, 0.35), Vector2(0.55, 0.1), Vector2(-0.55, 0.1),
+			Vector2(0.25, 0.2), Vector2(-0.25, 0.2), Vector2(0.0, 0.0), Vector2(0.0, -0.3), Vector2(0.3, -0.3), Vector2(-0.3, -0.3)]:
 		var q := c + side * lake.z * o.x - fwd * lake.z * o.y
-		if float(world.height_at(q.x, q.y)) < world.water_level - 1.6:
-			best = q
-			break
-	return Vector3(best.x, world.water_level - 0.15, best.y)
+		for k in 4:
+			var turn := yaw + k * PI * 0.25
+			var fit: Vector2 = world.ground_fit(q.x, q.y, turn, 6.9, -4.4, 4.4)
+			if fit.y < world.water_level - 0.55:
+				return [Vector3(q.x, world.water_level - 0.15, q.y), turn]
+	return []
+
+
+## Marks a building so tests/world_test.gd can check the ground never covers its floor or leaves it in the air.
+func _grounded(body: Node, foot: Vector3, floor_y: float, bottom: float, drop: float) -> void:
+	body.add_to_group("grounded")
+	body.set_meta("plot", [foot, floor_y, minf(bottom, floor_y - drop - 0.05)])
 
 
 func _place(file: String, pos: Vector3, yaw: float, scale: float, label: String) -> StaticBody3D:
@@ -129,11 +141,26 @@ func _free_spot(rmin: float, rmax: float, clear: float) -> Vector3:
 	return Vector3.INF
 
 
+## A free spot whose whole footprint is level enough, and the height to stand the building on.
+func _level_spot(rmin: float, rmax: float, clear: float, half: Vector2, max_drop: float) -> Array:
+	for _try in 40:
+		var p := _free_spot(rmin, rmax, clear)
+		if p == Vector3.INF:
+			break
+		var yaw := _rng.randf() * TAU
+		var fit: Vector2 = world.ground_fit(p.x, p.z, yaw, half.x, -half.y, half.y)
+		if fit.y - fit.x <= max_drop:
+			return [Vector3(p.x, fit.y + 0.03, p.z), yaw, fit.x]
+	return []
+
+
 func _camp() -> void:
-	var p := _free_spot(30.0, 110.0, 8.0)
-	if p == Vector3.INF:
+	var spot := _level_spot(30.0, 140.0, 8.0, Vector2(9.6, 5.4), 0.8)
+	if spot.is_empty():
 		return
-	var body := _place("camp", p, atan2(-p.x, -p.z), 1.15, "Camp")
+	var p: Vector3 = spot[0]
+	var body := _place("camp", p, float(spot[1]), 1.15, "Camp")
+	_grounded(body, Vector3(9.6, -5.4, 5.4), p.y, float(spot[2]), 0.8)
 	_solid_box(body, Vector3(0, 0.55, 0), Vector3(4.6, 1.1, 3.4))
 	for px: float in [-6.3, 6.3]:
 		for pz: float in [-4.5, 4.5]:
@@ -151,12 +178,15 @@ func _camp() -> void:
 
 func _cottages(n: int) -> void:
 	for i in n:
-		var p := _free_spot(90.0, 430.0, 9.0)
-		if p == Vector3.INF:
-			continue
 		var file: String = "cottage_a" if i % 3 != 2 else "cottage_b"
-		var body := _place(file, p, _rng.randf() * TAU, 1.15, "Cottage")
 		var w := 9.2 if file == "cottage_a" else 11.5
+		var spot := _level_spot(90.0, 430.0, 9.0, Vector2(w * 0.5 + 0.4, 4.0), 1.2)
+		if spot.is_empty():
+			continue
+		var p: Vector3 = spot[0]
+		var body := _place(file, p, float(spot[1]), 1.15, "Cottage")
+		# the model's own stone footing reaches 1.7 m below the floor, more than the drop allowed above
+		_grounded(body, Vector3(w * 0.5 + 0.4, -4.0, 4.0), p.y, p.y - 1.7, 0.0)
 		_solid_box(body, Vector3(0, 2.2, 0), Vector3(w, 4.6, 7.2))
 		world.add_solid(p.x, p.z, 7.5)
 		world.add_exclusion(p.x, p.z, 6.0)

@@ -449,8 +449,9 @@ def landmarks():
     gable = [[Vector((-3.7, 3.0, -3.7)), Vector((3.7, 3.0, -3.7)), Vector((3.7, 3.0, 3.7)), Vector((-3.7, 3.0, 3.7))]]
     P.loft([[Vector((-3.6, 2.95, -3.5)), Vector((3.6, 2.95, -3.5)), Vector((3.6, 2.95, 3.5)), Vector((-3.6, 2.95, 3.5))],
             [Vector((-3.6, 4.6, 0.0)), Vector((3.6, 4.6, 0.0)), Vector((3.6, 4.6, 0.0)), Vector((-3.6, 4.6, 0.0))]], "MAT_Roof", True, True)
-    for z in (-3.0, 3.0):
-        box(P, (0, 3.6, z), (6.4, 1.2, 0.2), "MAT_Wood")
+    for x in (-3.0, 3.0):      # triangular gable ends, closing the open sides under the roof
+        P.loft([[Vector((x - 0.1, 2.95, -3.25)), Vector((x - 0.1, 2.95, 3.25)), Vector((x - 0.1, 4.45, 0.13)), Vector((x - 0.1, 4.45, -0.13))],
+                [Vector((x + 0.1, 2.95, -3.25)), Vector((x + 0.1, 2.95, 3.25)), Vector((x + 0.1, 4.45, 0.13)), Vector((x + 0.1, 4.45, -0.13))]], "MAT_Wood", True, True)
     box(P, (0, 1.0, 3.24), (0.9, 1.9, 0.06), "MAT_WoodDark")
     for x in (-2.0, 2.0):
         box(P, (x, 1.5, 3.24), (1.0, 0.9, 0.05), "MAT_Glass")
@@ -459,6 +460,45 @@ def landmarks():
     box(P, (0, 0.18, 4.3), (6.0, 0.16, 2.0), "MAT_Wood")           # porch
     for sx in (-2.6, 2.6):
         P.tube([(sx, 0.2, 5.1), (sx, 2.8, 5.1)], 0.09, "MAT_WoodDark", 7)
+    # porch roof: the posts now carry something, with a beam along the front
+    P.tube([(-2.9, 2.75, 5.1), (2.9, 2.75, 5.1)], 0.08, "MAT_WoodDark", 7)
+    P.loft([[Vector((-3.1, 2.98, 3.2)), Vector((3.1, 2.98, 3.2)), Vector((3.1, 2.78, 5.35)), Vector((-3.1, 2.78, 5.35))],
+            [Vector((-3.1, 3.08, 3.2)), Vector((3.1, 3.08, 3.2)), Vector((3.1, 2.88, 5.35)), Vector((-3.1, 2.88, 5.35))]], "MAT_Roof", True, True)
+    # overlapping shingle courses on both pitches, ridge beam and bargeboards
+    for side in (-1.0, 1.0):
+        for k in range(7):
+            t0, t1 = k / 7.0, (k + 1.25) / 7.0
+            z0, z1 = side * 3.55 * (1.0 - t0), side * 3.55 * max(0.0, 1.0 - t1)
+            y0, y1 = 2.99 + 1.65 * t0, 2.965 + 1.65 * min(t1, 1.0)
+            P.loft([[Vector((-3.66, y0, z0)), Vector((3.66, y0, z0)), Vector((3.66, y1, z1)), Vector((-3.66, y1, z1))],
+                    [Vector((-3.66, y0 + 0.07, z0)), Vector((3.66, y0 + 0.07, z0)), Vector((3.66, y1 + 0.02, z1)), Vector((-3.66, y1 + 0.02, z1))]], "MAT_Roof", True, True)
+        for x in (-3.68, 3.68):
+            P.tube([(x, 2.96, side * 3.58), (x, 4.66, 0.0)], 0.075, "MAT_WoodDark", 6)
+    P.tube([(-3.72, 4.67, 0.0), (3.72, 4.67, 0.0)], 0.1, "MAT_WoodDark", 8)
+    # corner posts hide the log ends
+    for x in (-3.1, 3.1):
+        for z in (-3.0, 3.0):
+            P.tube([(x, 0.18, z), (x, 2.98, z)], 0.19, "MAT_WoodDark", 8)
+    # window frames, mullions, sills and shutters; door frame and handle
+    for x in (-2.0, 2.0):
+        for y in (1.02, 1.98):
+            box(P, (x, y, 3.27), (1.18, 0.1, 0.08), "MAT_WoodDark")
+        for dx in (-0.54, 0.0, 0.54):
+            box(P, (x + dx, 1.5, 3.28), (0.08, 1.0, 0.05), "MAT_WoodDark")
+        box(P, (x, 0.95, 3.33), (1.34, 0.07, 0.2), "MAT_Wood")
+        for dx in (-0.82, 0.82):
+            box(P, (x + dx, 1.5, 3.25), (0.34, 1.02, 0.06), "MAT_Roof")
+    for dx in (-0.52, 0.52):
+        box(P, (dx, 1.05, 3.27), (0.12, 2.0, 0.1), "MAT_Wood")
+    box(P, (0, 2.08, 3.27), (1.18, 0.14, 0.1), "MAT_Wood")
+    box(P, (0.28, 1.0, 3.31), (0.07, 0.16, 0.06), "MAT_Dark")
+    # stone chimney cap, porch step and a woodpile against the side wall
+    box(P, (2.2, 5.98, -1.2), (0.92, 0.16, 0.92), "MAT_Concrete")
+    box(P, (2.2, 6.14, -1.2), (0.42, 0.18, 0.42), "MAT_Dark")
+    box(P, (0, 0.06, 5.34), (2.0, 0.12, 0.34), "MAT_Wood")
+    for row, n in enumerate((8, 7, 6)):
+        for i in range(n):
+            P.cyl((3.45, 0.3 + row * 0.2, -1.9 + row * 0.11 + i * 0.22), 0.105, 0.105, 0.55, 'x', "MAT_Wood" if (i + row) % 3 else "MAT_WoodDark", 7)
     out.append(finish(P, 0.012, ao_dist=1.0, dense=0.4, samples=8))
     out[-1].name = "Cabin"
     # radio mast

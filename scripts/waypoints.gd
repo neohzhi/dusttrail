@@ -4,8 +4,9 @@ extends Control
 
 const UiTheme := preload("res://scripts/ui_theme.gd")
 const Prof := preload("res://scripts/prof.gd")
+const HudDraw := preload("res://scripts/hud_draw.gd")
 
-## Each marker: {"pos": Vector3, "color": Color, "label": String, "strong": bool}
+## Each marker: {"pos": Vector3, "color": Color, "label": String, "strong": bool, "kind": gate|beacon|air|drift|photo}
 var markers: Array = []
 var pulse := 0.0
 
@@ -33,11 +34,12 @@ func _draw_impl() -> void:
 	var view := get_viewport_rect().size
 	var margin := Vector4(64.0, 118.0, 64.0, 150.0)   # left, top, right, bottom (keeps clear of the HUD panels)
 	var centre := view * 0.5
-	var font := ThemeDB.fallback_font
+	var used: Array[Rect2] = []                       # plates already placed, so two names never print on top of each other
 	for m in markers:
 		var wp: Vector3 = m["pos"]
 		var col: Color = m["color"]
 		var strong: bool = bool(m.get("strong", true))
+		var kind: String = str(m.get("kind", "beacon"))
 		var dist := cam.global_position.distance_to(wp)
 		var behind := cam.is_position_behind(wp)
 		# unproject_position already returns canvas-space coordinates (same space this Control draws in)
@@ -45,19 +47,25 @@ func _draw_impl() -> void:
 		if behind:
 			sp = centre - (sp - centre)
 		var inside := not behind and sp.x > margin.x and sp.x < view.x - margin.z and sp.y > margin.y and sp.y < view.y - margin.w
-		var a := 1.0 if strong else 0.55
-		var txt := "%d m" % int(dist)
+		var a := 1.0 if strong else 0.6
 		var lbl: String = str(m.get("label", ""))
+		var txt := "%d m" % int(dist)
+		var r := (19.0 if strong else 11.0) * clampf(1.1 - dist / 2000.0, 0.8, 1.1)
 		if inside:
-			var sz := clampf(15.0 - dist * 0.01, 9.0, 15.0) * (1.0 + 0.08 * sin(pulse * 4.0)) * (1.0 if strong else 0.7)
-			var pts := PackedVector2Array([sp + Vector2(0, -sz * 1.3), sp + Vector2(sz, 0), sp + Vector2(0, sz * 1.3), sp + Vector2(-sz, 0)])
-			draw_colored_polygon(pts, Color(col.r, col.g, col.b, 0.22 * a))
-			pts.append(pts[0])
-			draw_polyline(pts, Color(col.r, col.g, col.b, a), 2.5, true)
+			var head := sp - Vector2(0, r + 20.0)
+			# a hair-thin stem pins the floating badge to the spot it marks
+			draw_line(head + Vector2(0, r), sp, Color(col, 0.55 * a), 1.5, true)
 			draw_circle(sp, 3.0, Color(1, 1, 1, a))
-			_text(font, sp + Vector2(0, sz * 1.3 + 20.0), txt, 17, Color(1, 1, 1, a))
-			if lbl != "" and dist > 60.0:
-				_text(font, sp + Vector2(0, -sz * 1.3 - 8.0), lbl, 14, Color(col.r, col.g, col.b, a))
+			if strong:
+				var wave := fmod(pulse * 0.8, 1.0)
+				draw_arc(head, r + 3.0 + wave * 9.0, 0.0, TAU, 40, Color(col, (1.0 - wave) * 0.55), 1.5, true)
+			HudDraw.badge(self, head, r, col, a, kind)
+			if strong:
+				var at := sp + Vector2(0, 18.0)
+				for other: Rect2 in used:
+					if other.grow(4.0).has_point(at) or other.grow(4.0).has_point(at + Vector2(50, 0)) or other.grow(4.0).has_point(at - Vector2(50, 0)):
+						at.y = other.end.y + 16.0
+				used.append(HudDraw.pill(self, at, lbl, txt, col, a))
 		else:
 			var d := sp - centre
 			if d.length() < 1.0:
@@ -65,19 +73,13 @@ func _draw_impl() -> void:
 			var kx := (view.x * 0.5 - margin.x) / maxf(absf(d.x), 0.001)
 			var ky := ((view.y - margin.w) - centre.y) / maxf(absf(d.y), 0.001) if d.y > 0.0 else (centre.y - margin.y) / maxf(absf(d.y), 0.001)
 			var edge := centre + d * minf(kx, ky)
-			if edge.x > view.x - 280.0 and edge.y > view.y - 270.0:
-				edge.y = view.y - 272.0   # keep clear of the speedometer
-			var ang := d.angle()
-			draw_set_transform(edge, ang, Vector2.ONE)
-			var tri := PackedVector2Array([Vector2(16, 0), Vector2(-9, -11), Vector2(-3, 0), Vector2(-9, 11)])
-			draw_colored_polygon(tri, Color(col.r, col.g, col.b, a))
-			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-			var off := -d.normalized() * 34.0
-			_text(font, edge + off + Vector2(0, 6), txt, 16, Color(1, 1, 1, a))
-
-
-func _text(font: Font, p: Vector2, s: String, size: int, c: Color) -> void:
-	var w := 140.0
-	var at := p - Vector2(w * 0.5, 0)
-	draw_string_outline(font, at, s, HORIZONTAL_ALIGNMENT_CENTER, w, size, 5, Color(0, 0, 0, 0.85 * c.a))
-	draw_string(font, at, s, HORIZONTAL_ALIGNMENT_CENTER, w, size, c)
+			if edge.x > view.x - 300.0 and edge.y > view.y - 356.0:
+				edge.y = view.y - 358.0   # keep clear of the speedometer
+			if edge.x > view.x - 260.0 and edge.y < 260.0:
+				edge.y = 262.0            # and of the minimap
+			var u := d.normalized()
+			var er := r * 0.85
+			HudDraw.badge(self, edge, er, col, a, kind)
+			HudDraw.chevron(self, edge + u * (er + 9.0), u.angle(), 6.0, Color(col, a))
+			if strong:
+				HudDraw.pill(self, edge - u * (er + 30.0), "", txt, col, a, 16)

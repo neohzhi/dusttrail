@@ -4,6 +4,9 @@ signal leave_requested
 ## Procedural off-road world (same seed on every PC => identical terrain, props, track, beacons).
 ## Cars, beacon hunt, checkpoint races, winch cables, HUD and in-game garage.
 
+const Teardown := preload("res://scripts/teardown.gd")
+const SCATTER_TILE := 192.0
+const BotDriver := preload("res://scripts/bot_driver.gd")
 const DustCar := preload("res://scripts/car.gd")
 const TruckDefs := preload("res://scripts/truck_defs.gd")
 const GarageScript := preload("res://scripts/garage.gd")
@@ -404,6 +407,15 @@ func height_at(x: float, z: float) -> float:
 
 
 ## Point `look` metres ahead on the road, for a driver heading to gate (p+1). Falls back to the gate itself.
+## Metres of road from gate p to the next one.
+func leg_length(p: int) -> float:
+	var sp: PackedVector2Array = _spline[posmod(p, K)]
+	var total := 0.0
+	for i in range(1, sp.size()):
+		total += sp[i - 1].distance_to(sp[i])
+	return total
+
+
 func road_aim(pos: Vector3, p: int, look: float) -> Vector3:
 	var k := posmod(p, K)
 	var sp: PackedVector2Array = _spline[k]
@@ -538,6 +550,22 @@ func in_exclusion(x: float, z: float) -> bool:
 		if dx * dx + dz * dz < q.z * q.z:
 			return true
 	return false
+
+
+## Lowest (x) and highest (y) ground under a building's footprint: half_x wide each side, from z0 to z1 in the
+## building's own frame. A building stands on y and needs a foundation down to x, or the hill swallows it.
+func ground_fit(x: float, z: float, yaw: float, half_x: float, z0: float, z1: float) -> Vector2:
+	var out := Vector2(1e9, -1e9)
+	var nx := maxi(2, ceili(half_x * 2.0 / 2.0))
+	var nz := maxi(2, ceili((z1 - z0) / 2.0))
+	var basis := Basis(Vector3.UP, yaw)
+	for i in nx + 1:
+		for j in nz + 1:
+			var o := basis * Vector3(lerpf(-half_x, half_x, float(i) / nx), 0.0, lerpf(z0, z1, float(j) / nz))
+			var h := height_at(x + o.x, z + o.z)
+			out.x = minf(out.x, h)
+			out.y = maxf(out.y, h)
+	return out
 
 
 func _valid_spot(x: float, z: float) -> bool:
@@ -688,8 +716,13 @@ func _apply_shadow_quality() -> void:
 	var q := Settings.quality()
 	_sun.shadow_enabled = true
 	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if q >= 3 else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	_sun.directional_shadow_split_1 = 0.16
-	_sun.directional_shadow_max_distance = [60.0, 100.0, 140.0, 190.0][q]
+	_sun.directional_shadow_max_distance = [70.0, 120.0, 170.0, 240.0][q]
+	# Cascades cross-fade into each other: without this the change of shadow resolution shows as a line across the road
+	_sun.directional_shadow_blend_splits = true
+	_sun.directional_shadow_split_1 = 0.09 if q >= 3 else 0.16      # near cascade stays tight (sharp truck shadow)
+	_sun.directional_shadow_split_2 = 0.24
+	_sun.directional_shadow_split_3 = 0.52
+	_sun.directional_shadow_fade_start = 0.72
 
 
 func _build_terrain() -> void:
@@ -1300,23 +1333,42 @@ func _scatter(rng: RandomNumberGenerator, meshes: Array, n: int, rmin: float, sm
 		var basis := Basis(Vector3.UP, rng.randf() * TAU) * Basis.from_scale(Vector3(sc, sc * rng.randf_range(0.7, 1.2), sc))
 		var shade := rng.randf_range(0.85, 1.1)
 		(per[vi] as Array).append([Transform3D(basis, p + Vector3(0, lift * sc, 0)), Color(shade, shade, shade)])
+	# One batch per mesh and map tile, anchored at the tile's own middle: visibility ranges are measured from the
+	# node, so a single map-wide batch drew everything near the centre and hid the bushes beside you far from it.
 	for vi in meshes.size():
-		var arr: Array = per[vi]
-		if arr.is_empty():
-			continue
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.use_colors = true
-		mm.mesh = meshes[vi]
-		mm.instance_count = arr.size()
-		for k in arr.size():
-			mm.set_instance_transform(k, arr[k][0])
-			mm.set_instance_color(k, arr[k][1])
-		var mmi := MultiMeshInstance3D.new()
-		mmi.multimesh = mm
-		mmi.material_override = mat if mat != null else _vc_mat()
-		mmi.visibility_range_end = 200.0
-		add_child(mmi)
+		var tiles := {}
+		for entry: Array in per[vi]:
+			var at: Vector3 = (entry[0] as Transform3D).origin
+			var key := Vector2i(floori(at.x / SCATTER_TILE), floori(at.z / SCATTER_TILE))
+			if not tiles.has(key):
+				tiles[key] = []
+			(tiles[key] as Array).append(entry)
+		for key: Vector2i in tiles:
+			_scatter_batch(tiles[key], meshes[vi], mat if mat != null else _vc_mat())
+
+
+func _scatter_batch(arr: Array, mesh: Mesh, mat: Material) -> void:
+	var mid := Vector3.ZERO
+	for entry: Array in arr:
+		mid += (entry[0] as Transform3D).origin
+	mid /= arr.size()
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = mesh
+	mm.instance_count = arr.size()
+	for k in arr.size():
+		var xf: Transform3D = arr[k][0]
+		xf.origin -= mid
+		mm.set_instance_transform(k, xf)
+		mm.set_instance_color(k, arr[k][1])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.position = mid
+	mmi.material_override = mat
+	mmi.visibility_range_end = 200.0 + SCATTER_TILE * 0.7     # so no bush pops in closer than 200 m
+	mmi.add_to_group("scatter")
+	add_child(mmi)
 
 
 ## Grass and flower rings; built last, when every ramp, pad and landmark has claimed its ground.
@@ -1963,9 +2015,6 @@ func _recover_at(p: int) -> Transform3D:
 	return Transform3D(Basis(Vector3.UP, atan2(d.x, d.z)), pos)
 
 
-## AI racers: steer toward the next gate (cutting corners toward the one after), pace themselves with a
-## per-driver skill and a gentle rubber band so the race stays close, use nitro on straights, and get
-## themselves unstuck. Runs on the host PC only; bots exist only in solo races.
 func _countdown_tick(delta: float) -> void:
 	_cd_elapsed += delta
 	var left := 4.0 - _cd_elapsed
@@ -1995,6 +2044,8 @@ func _update_spot_hint(delta: float) -> void:
 	toast("%s  -  press %s for Photo Mode" % [sp["name"], Settings.binding_text("photo")])
 
 
+## AI racers: bot_driver.gd picks the inputs; here they are only handed gates and rescued when stuck or flipped.
+## Runs on the host PC only; bots exist only in solo races.
 func _update_bots(delta: float) -> void:
 	if Net.bot_ids.is_empty() or not Net.is_host:
 		return
@@ -2011,6 +2062,8 @@ func _update_bots(delta: float) -> void:
 		if st != "racing" or p >= total:
 			car.bot_in = Vector3(0, 0.5 if car.speed_kmh > 4.0 else 0.0, 0)
 			car.bot_boost = false
+			car.bot_hand = false
+			car._winch_release()
 			continue
 		var pos := car.global_position
 		var tgt: Vector3 = _cp_pos[(p + 1) % K]
@@ -2024,31 +2077,12 @@ func _update_bots(delta: float) -> void:
 		# gate reached: close enough, or flew past it after getting close (fast trucks overshoot)
 		if (d < 13.0 or (float(bs["md"]) < 19.0 and d > float(bs["md"]) + 3.0)) and absf(tgt.y - pos.y) < 16.0:
 			Net._host_cp(id, p)
-		var aim: Vector3 = road_aim(pos, p, 22.0 + car.speed_kmh * 0.35)
-		if d < 30.0:
-			aim = tgt.lerp(nxt, clampf((30.0 - d) / 30.0 * 0.5, 0.0, 0.5))
-		if int(bs.get("off", 0)) > 0:
-			aim = tgt
-		var f := car.global_transform.basis.z
-		f.y = 0.0
-		f = f.normalized()
-		var dd := Vector3(aim.x - pos.x, 0, aim.z - pos.z).normalized()
-		var err := atan2(f.cross(dd).y, f.dot(dd))
-		var skill := 0.9 + 0.035 * float(-int(id) - 1)
-		var band := clampf(1.0 - float(p - me_p) * 0.035, 0.88, 1.12)
-		var topv: float = float(car.def["top_high"]) * skill * band
+		var index := -int(id) - 1
+		BotDriver.drive(self, car, bs, delta, p, K, index, p - me_p)
 		var spd := car.linear_velocity.length()
-		var thr := 1.0
-		var brk := 0.0
-		var turn := absf(err)
-		if turn > 0.55 and spd > topv * 0.55:
-			thr = 0.4
-			brk = 0.3
-		elif turn > 0.3:
-			thr = 0.75
-		if spd > topv:
-			thr = minf(thr, 0.25)
-		var steer := clampf(-err * 2.4, -1.0, 1.0)
+		var thr := car.bot_in.x
+		var brk := car.bot_in.y
+		var steer := car.bot_in.z
 		if spd < 1.6 and _race_clock > 3.0:
 			bs["stuck"] = float(bs["stuck"]) + delta
 		else:
@@ -2060,6 +2094,7 @@ func _update_bots(delta: float) -> void:
 			bs["stuck"] = 0.0
 			if int(bs["tries"]) >= 2:
 				# reversing did not help: back on the track at the last gate
+				car._winch_release()
 				car.place(_recover_at(p))
 				bs["tries"] = 0
 			else:
@@ -2069,16 +2104,19 @@ func _update_bots(delta: float) -> void:
 			thr = 0.0
 			brk = 1.0
 			steer = -steer
+			car.bot_boost = false
+			car.bot_hand = false
+			car._winch_release()
 		if car.global_transform.basis.y.y < 0.3:
 			bs["flip"] = float(bs["flip"]) + delta
 			if float(bs["flip"]) > 2.0:
+				car._winch_release()
 				car.place(_recover_at(p))
 				bs["flip"] = 0.0
 		else:
 			bs["flip"] = 0.0
 		car.set_meta("bot", bs)
 		car.bot_in = Vector3(thr, brk, steer)
-		car.bot_boost = turn < 0.12 and car.boost_energy > 45.0 and spd > 9.0 and float(bs["rev"]) <= 0.0
 
 
 func _update_draft(delta: float) -> void:
@@ -2207,9 +2245,9 @@ func _update_waypoints() -> void:
 			var p := _my_progress()
 			if p < _total_cps():
 				var n1 := (p + 1) % K
-				list.append({"pos": _cp_pos[n1], "color": Color(0.3, 1.0, 0.45), "label": "START / FINISH" if n1 == 0 else "CP %d" % n1, "strong": true})
+				list.append({"pos": _cp_pos[n1], "color": Color(0.3, 1.0, 0.45), "label": "FINISH" if n1 == 0 else "CP %d" % n1, "strong": true, "kind": "gate"})
 				if p + 1 < _total_cps():
-					list.append({"pos": _cp_pos[(p + 2) % K], "color": Color(0.45, 0.7, 1.0), "label": "", "strong": false})
+					list.append({"pos": _cp_pos[(p + 2) % K], "color": Color(0.45, 0.7, 1.0), "label": "", "strong": false, "kind": "gate"})
 		elif mode == "free":
 			var cands: Array = []
 			var me := _local_car.global_position
@@ -2223,6 +2261,12 @@ func _update_waypoints() -> void:
 				list.append({"pos": _beacon_pos[bi], "color": Color(1.0, 0.85, 0.25), "label": "BEACON %d" % (bi + 1), "strong": k == 0})
 			if _events != null:
 				list.append_array(_events.markers())
+		elif mode == "photo":
+			var open_spots: Array = map_marks(mode).filter(func(mk): return not bool(mk["done"]))
+			var here := _local_car.global_position
+			open_spots.sort_custom(func(a, b): return here.distance_squared_to(a["pos"]) < here.distance_squared_to(b["pos"]))
+			for k in mini(2, open_spots.size()):
+				list.append({"pos": open_spots[k]["pos"], "color": Color(0.37, 0.9, 0.77), "label": str(open_spots[k]["label"]).to_upper(), "strong": k == 0, "kind": "photo"})
 	_waypoints.markers = list
 	_waypoints.visible = not list.is_empty()
 
@@ -2455,6 +2499,7 @@ func _update_reticle() -> void:
 	_reticle.position = get_viewport().get_visible_rect().size * Vector2(0.5, 0.40) - _reticle.size * 0.5
 	var rt: GrappleReticle = _reticle as GrappleReticle
 	rt.hooked = _local_car.winch_kind >= 0
+	rt.energy = _local_car.grapple_energy / maxf(_local_car.grap_max, 1.0)
 	if rt.hooked:
 		rt.valid = true
 		rt.dist = _local_car.hook_point().distance_to(_local_car.grapple_point)
@@ -3106,6 +3151,18 @@ func _pulse_beacons() -> void:
 	pass     # the beam shader animates itself
 
 
+## The places this mode wants you to reach, for the maps and the on-screen markers.
+func map_marks(mode: String) -> Array:
+	var out: Array = []
+	if mode == "photo":
+		for sp: Dictionary in vistas.spots:
+			out.append({"pos": sp["pos"], "done": rounds != null and rounds.shots.has(sp["id"]), "label": sp["name"]})
+	elif mode == "free" or mode == "crown":
+		for i in _beacon_pos.size():
+			out.append({"pos": _beacon_pos[i], "done": Net.beacons.has(i), "label": "BEACON %d" % (i + 1), "beacon": i})
+	return out
+
+
 func _update_nav() -> void:
 	var mode: String = Net.race["mode"]
 	var st: String = Net.race["state"]
@@ -3132,10 +3189,7 @@ func _update_nav() -> void:
 	for id in _cars.keys():
 		var c: DustCar = _cars[id]
 		players.append({"pos": c.global_position, "color": Net.color_of(id), "local": c.is_local, "dir": c.global_transform.basis.z})
-	var taken: Array = []
-	for i in _beacon_pos.size():
-		taken.append(Net.beacons.has(i))
-	_minimap.data = {"mode": mode, "cps": _cp_pos, "next": (p + 1) % K if st != "idle" and st != "done" else -1, "beacons": _beacon_pos, "taken": taken, "players": players}
+	_minimap.data = {"mode": mode, "cps": _cp_pos, "next": (p + 1) % K if st != "idle" and st != "done" else -1, "track": Modes.is_track(mode), "marks": map_marks(mode), "players": players}
 	_minimap.queue_redraw()
 	if _bigmap != null and _bigmap.visible:
 		_bigmap.data = _minimap.data
@@ -3513,3 +3567,8 @@ func debug_feed_demo() -> void:
 	_demo_hold = true
 	_perf_label.visible = true
 	_perf_label.text = "144 FPS    ping 12 ms"
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		Teardown.release(self)

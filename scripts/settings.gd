@@ -10,7 +10,7 @@ const QUALITY_NAMES := ["Low", "Medium", "High", "Ultra"]
 var data: Dictionary = {
 	"quality": 2, "mouse_sens": 1.0, "invert_y": false, "cam_shake": true, "mph": false,
 	"master": 0.8, "engine": 0.8, "sfx": 0.8, "music": 0.7, "bots": 3, "post_fx": true, "fullscreen": false, "vsync": true,
-	"player_name": "Driver", "fov": 0.0, "hints": true, "road": 0.5, "show_fps": false, "fx": true, "adaptive": true, "gfx_v": 2,
+	"player_name": "Driver", "fov": 0.0, "hints": true, "road": 0.5, "show_fps": false, "fx": true, "adaptive": true, "gfx_v": 2, "ai_level": 1,
 }
 var rebinds: Dictionary = {}   # action -> {"kind": "key"|"mouse", "code": int}
 

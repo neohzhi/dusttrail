@@ -226,7 +226,7 @@ func markers() -> Array:
 	if _ev.is_empty():
 		return []
 	var col: Color = _ev["color"]
-	return [{"pos": _ev["pos"], "color": col, "label": str(_ev["title"]), "strong": true}]
+	return [{"pos": _ev["pos"], "color": col, "label": str(_ev["title"]), "strong": true, "kind": str(_ev["kind"])}]
 
 
 # ---- airdrop

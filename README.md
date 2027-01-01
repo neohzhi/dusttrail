@@ -137,3 +137,7 @@ python art_src/icon.py
 Code and generated assets: [MIT](LICENSE). Fonts: SIL Open Font License 1.1 ([`fonts/OFL.txt`](fonts/OFL.txt)). The Godot engine is MIT licensed and is not included in this repository.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md).
+
+## Tests
+
+`GODOT=/path/to/godot tests/run_tests.sh` runs the physics, world (buildings, minimap, rush timing, clutter tiling), AI pace and teardown checks. `tests/perf_probe.tscn` prints draw calls and triangles for one view of a map.

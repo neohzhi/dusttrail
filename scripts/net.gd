@@ -629,7 +629,14 @@ func round_clock() -> float:
 
 
 # ---------------------------------------------------------------- winch
-func set_grapple(on: bool, point: Vector3 = Vector3.ZERO) -> void:
+## `bot` is an AI racer's id (negative): its rope exists on the host only and is never sent over the network.
+func set_grapple(on: bool, point: Vector3 = Vector3.ZERO, bot: int = 0) -> void:
+	if bot < 0:
+		if on:
+			winches[bot] = [Time.get_ticks_msec(), point]
+		else:
+			winches.erase(bot)
+		return
 	if on:
 		winches[my_id()] = [Time.get_ticks_msec(), point]
 	else:

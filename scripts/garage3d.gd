@@ -2,6 +2,7 @@ extends Node3D
 ## The 3D garage bay: workshop environment, glossy holo-floor, studio lighting, the truck on its dais with its upgrade hardware,
 ## a spring camera with authored shots per component, x-ray and upgrade animations. The UI (garage.gd) drives it.
 
+const Teardown := preload("res://scripts/teardown.gd")
 const Assets := preload("res://scripts/assets.gd")
 const TruckDefs := preload("res://scripts/truck_defs.gd")
 const TruckLook := preload("res://scripts/truck_look.gd")
@@ -93,10 +94,10 @@ func _ready() -> void:
 	add_child(_fx_light)
 
 
-## Drop override materials before teardown; otherwise Forward+ prints "material is null" for every mesh when the game quits.
-func _exit_tree() -> void:
-	for n in find_children("*", "GeometryInstance3D", true, false):
-		(n as GeometryInstance3D).material_override = null
+## See teardown.gd: without this Forward+ prints "material is null" when the garage is freed.
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		Teardown.release(self)
 
 
 # ------------------------------------------------------------------ environment
@@ -262,6 +263,7 @@ func set_truck(idx: int, p_look: Array, animate: bool = true) -> void:
 	def = TruckDefs.get_def(idx)
 	for n in [truck, _mirror]:
 		if n != null:
+			Teardown.release(n as Node)
 			(n as Node).queue_free()
 	for l in _head_lights:
 		(l as Node).queue_free()

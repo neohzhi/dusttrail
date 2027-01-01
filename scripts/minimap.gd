@@ -89,15 +89,25 @@ func _draw_impl() -> void:
 			elif _screen(cps[i]).length() < rim:
 				draw_circle(c + _screen(cps[i]), 3.5 * k, Color(0.9, 0.93, 1.0) if i == 0 else Color(0.4, 0.65, 1.0))
 	else:
-		var bs: Array = data["beacons"]
-		var taken: Array = data["taken"]
-		for i in bs.size():
-			if taken[i] and _screen(bs[i]).length() > rim:
+		# only what this mode asks you to reach: photo spots in Photo Safari, beacons while exploring
+		for mark: Dictionary in data["marks"]:
+			var at := _screen(mark["pos"])
+			var off := at.length() > rim - 8.0 * k
+			var done: bool = mark["done"]
+			if done and off:
 				continue
-			var q := _pin(bs[i])
-			var col := Color(0.6, 0.62, 0.68, 0.8) if taken[i] else Color(1.0, 0.82, 0.22)
-			var d := 5.0 * k
+			var col := Color(0.6, 0.62, 0.68, 0.8) if done else Color(1.0, 0.82, 0.22)
+			if off:
+				# out of view: an arrow on the rim says "that way", so it is never mistaken for a location
+				var u := at.normalized()
+				var side := Vector2(-u.y, u.x)
+				var tip := c + u * (rim - 3.0 * k)
+				draw_colored_polygon(PackedVector2Array([tip, tip - u * 9.0 * k + side * 5.0 * k, tip - u * 9.0 * k - side * 5.0 * k]), col)
+				continue
+			var q := c + at
+			var d := 6.0 * k
 			draw_colored_polygon(PackedVector2Array([q + Vector2(0, -d), q + Vector2(d, 0), q + Vector2(0, d), q + Vector2(-d, 0)]), col)
+			draw_polyline(PackedVector2Array([q + Vector2(0, -d), q + Vector2(d, 0), q + Vector2(0, d), q + Vector2(-d, 0), q + Vector2(0, -d)]), Color(0.05, 0.07, 0.1, 0.9), 1.5 * k, true)
 	for pl: Dictionary in data["players"]:
 		var q2 := _pin(pl["pos"])
 		var col: Color = pl["color"]
