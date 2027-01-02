@@ -1,6 +1,7 @@
 extends RigidBody3D
 ## 4x4 truck. The owner's PC simulates the physics; other PCs show a smoothed copy.
 
+const Reflection := preload("res://scripts/reflection.gd")
 const Teardown := preload("res://scripts/teardown.gd")
 const TruckDefs := preload("res://scripts/truck_defs.gd")
 const TruckLook := preload("res://scripts/truck_look.gd")
@@ -169,7 +170,6 @@ func setup(id: int, p_name: String, xform: Transform3D) -> void:
 		grapple_energy = grap_max
 		_grap_pull = GRAP_PULL_SPEED * (1.0 + 0.06 * wl)
 		_grap_regen = GRAP_REGEN * (1.0 + 0.15 * wl)
-		_grap_cd = GRAP_COOLDOWN * (1.0 - 0.08 * wl)
 		_grap_drain = GRAP_REEL_DRAIN * (1.0 - 0.06 * wl)
 	_body_vis = TruckDefs.build_body(def, TruckDefs.COLORS[color_idx], look)
 	add_child(_body_vis)
@@ -190,6 +190,13 @@ func setup(id: int, p_name: String, xform: Transform3D) -> void:
 		_add_vis_wheel(-wx, -wz, false)
 		_add_vis_wheel(wx, -wz, false)
 	_build_lights()
+	if world != null and "_map" in world and bool(world._map.get("night", false)):
+		set_lights(true)          # nobody should have to find the headlight key to see a polar night
+		for sl: Node in _spots:
+			(sl as SpotLight3D).light_energy = 9.0
+			(sl as SpotLight3D).spot_range = 70.0
+			(sl as SpotLight3D).spot_angle = 40.0
+			(sl as SpotLight3D).rotation_degrees.x = 7.0
 	_build_dust()
 	_build_boost_fx()
 	_tracks = Tracks.new()
@@ -471,6 +478,13 @@ func _update_gearbox(thr: float, fwd_speed: float, top_speed: float) -> void:
 
 
 ## Live parts of the modelled interior: the digital speed readout, a turning wheel and sweeping gauge needles.
+var _hand_spin: Node3D
+var _arms: Array = []
+var _driver_parts: Array[Node3D] = []
+var _mirror_vp: SubViewport
+var _mirror_cam: Camera3D
+
+
 func _build_cockpit() -> void:
 	_cockpit = Node3D.new()
 	_cockpit.visible = false
@@ -507,11 +521,72 @@ func _build_cockpit() -> void:
 		sw.transform = Transform3D.IDENTITY
 		pivot.add_child(sw)
 		_steer_mesh = sw
+		_build_driver(interior, pivot, cx, ys, z1)
+	_build_mirror(L)
+
+
+## The driver's gloved hands ride round with the wheel; each sleeve is aimed from a fixed elbow to its wrist.
+## They exist only for the view from the seat.
+func _build_driver(interior: Node3D, pivot: Node3D, cx: float, ys: float, z1: float) -> void:
+	_hand_spin = Node3D.new()
+	pivot.add_child(_hand_spin)
+	var sleeve := interior.find_child("Forearm*", true, false) as MeshInstance3D
+	for side: Array in [["HandL*", 30.0, 1.0], ["HandR*", 150.0, -1.0]]:
+		var hand := interior.find_child(side[0], true, false) as Node3D
+		if hand == null or sleeve == null:
+			return
+		hand.get_parent().remove_child(hand)
+		hand.owner = null
+		hand.transform = Transform3D.IDENTITY
+		_hand_spin.add_child(hand)
+		var arm := sleeve.duplicate() as MeshInstance3D
+		arm.owner = null
+		interior.add_child(arm)
+		var a := deg_to_rad(float(side[1]))
+		_arms.append({"node": arm, "wrist": Vector3(cos(a) * 0.151, 0.052, sin(a) * 0.151 - 0.06),
+				"elbow": Vector3(cx + 0.27 * float(side[2]), ys + 0.10, z1 - 0.92), "pivot": pivot})
+		_driver_parts.append(hand)
+		_driver_parts.append(arm)
+
+
+## A live mirror on the windscreen frame: a small, cheap render (no grass, short view, every third frame) that only
+## runs while you are in the driver's seat. Off on Low and Medium.
+func _build_mirror(L: Dictionary) -> void:
+	if not is_local or int(Settings.v("quality")) < 2:
+		return
+	_mirror_vp = SubViewport.new()
+	_mirror_vp.size = Vector2i(384, 112)
+	_mirror_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(_mirror_vp)
+	_mirror_cam = Camera3D.new()
+	_mirror_cam.fov = 30.0
+	_mirror_cam.near = 0.3
+	_mirror_cam.far = 280.0
+	_mirror_cam.cull_mask = 0xFFFFF & ~Reflection.LAYER_GRASS
+	_mirror_vp.add_child(_mirror_cam)
+	_mirror_cam.current = true
+	var open_cab := int(def["style"]) in [3, 4]
+	var z := float(L["zc1"]) - 0.44 if open_cab else float(L["zc1"]) - (float(L["zc1"]) - float(L["zc0"])) * 0.24
+	var glass := MeshInstance3D.new()
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.262, 0.076)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_texture = _mirror_vp.get_texture()
+	mat.albedo_color = Color(0.86, 0.88, 0.92)
+	mat.uv1_scale = Vector3(-1, 1, 1)          # a mirror swaps left and right
+	mat.uv1_offset = Vector3(1, 0, 0)
+	quad.material = mat
+	glass.mesh = quad
+	glass.position = Vector3(0, float(L["roof_y"]) - 0.068, z - 0.0135)
+	glass.rotation_degrees.y = 180.0
+	glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_cockpit.add_child(glass)
 
 
 func _update_cockpit() -> void:
 	if _steer_mesh != null:
-		_steer_mesh.rotation.y = -steering * 3.0
+		_steer_mesh.rotation.y = steering * 3.0
 	var k := clampf(absf(speed_kmh) / 150.0, 0.0, 1.0)
 	if _needle_speed != null:
 		_needle_speed.rotation.z = lerpf(-2.35, 2.35, k)
@@ -519,8 +594,20 @@ func _update_cockpit() -> void:
 		# revs climb through each of five imaginary gears
 		var rev := 0.12 + 0.8 * fposmod(k * 4.999, 1.0) if k > 0.01 else 0.08
 		_needle_rev.rotation.z = lerpf(-2.35, 2.35, rev)
-	if _cockpit != null and _cockpit.visible:
+	var seated := _cockpit != null and _cockpit.visible
+	if seated:
 		_cluster.text = str(int(speed_kmh))
+	if _hand_spin != null and seated:
+		_hand_spin.rotation.y = clampf(steering * 3.0, -1.15, 1.15)     # hands stop where arms would cross
+		for arm: Dictionary in _arms:
+			var wrist: Vector3 = (arm["pivot"] as Node3D).transform * _hand_spin.transform * (arm["wrist"] as Vector3)
+			var along: Vector3 = wrist - (arm["elbow"] as Vector3)
+			var side := Vector3.UP.cross(along).normalized()
+			(arm["node"] as Node3D).transform = Transform3D(Basis(side, along.normalized().cross(side), along), arm["elbow"])
+	if _mirror_vp != null and seated and Engine.get_process_frames() % 3 == 0:
+		var back := Vector3(0.0, float(layout()["roof_y"]) + 0.05, -float((def["body"] as Vector3).z) * 0.5 - 0.3)
+		_mirror_cam.global_transform = global_transform * Transform3D(Basis(Vector3.RIGHT, -0.10), back)
+		_mirror_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
 func layout() -> Dictionary:
@@ -530,6 +617,8 @@ func layout() -> Dictionary:
 func set_cockpit_view(on: bool) -> void:
 	if _cockpit != null:
 		_cockpit.visible = on
+	for part: Node3D in _driver_parts:
+		part.visible = on
 	if _body_vis != null:
 		for ch in _body_vis.get_children():
 			if str(ch.name).begins_with("Roof"):
@@ -755,14 +844,11 @@ const GRAP_MAX := 100.0
 var grap_max := GRAP_MAX
 var _grap_pull := GRAP_PULL_SPEED
 var _grap_regen := GRAP_REGEN
-var _grap_cd := GRAP_COOLDOWN
 var _grap_drain := GRAP_REEL_DRAIN
 const GRAP_FIRE_COST := 22.0       # energy to launch the hook
 const GRAP_REEL_DRAIN := 16.0      # energy per second while reeling
-const GRAP_REGEN := 9.0            # per second once the cooldown is over
-const GRAP_COOLDOWN := 2.5         # seconds after every release before the hook can be fired again
+const GRAP_REGEN := 9.0            # energy per second while the rope is away; there is no cooldown between shots
 var grapple_energy := GRAP_MAX
-var grapple_cooldown := 0.0
 const GRAP_DONE_DIST := 9.0        # auto-release when this close to the anchor
 var grapple_point := Vector3.ZERO
 var grapple_age := 0.0             # seconds since fired
@@ -780,8 +866,6 @@ func _winch_step(delta: float) -> void:
 	if is_local and Input.is_action_just_pressed("grapple") and not Net.ui_open and not locked:
 		if winch_kind >= 0:
 			_winch_release()
-		elif grapple_cooldown > 0.0:
-			world.toast("Grapple recharging  %.1fs" % grapple_cooldown)
 		elif grapple_energy < GRAP_FIRE_COST:
 			world.toast("Grapple needs energy")
 		else:
@@ -792,9 +876,7 @@ func _winch_step(delta: float) -> void:
 				grapple_fire(aim["point"])
 	if winch_kind < 0:
 		angular_damp = 0.0
-		grapple_cooldown = maxf(0.0, grapple_cooldown - delta)
-		if grapple_cooldown <= 0.0:
-			grapple_energy = minf(grap_max, grapple_energy + _grap_regen * delta)
+		grapple_energy = minf(grap_max, grapple_energy + _grap_regen * delta)
 		return
 	grapple_age += delta
 	if grapple_age >= grapple_fly:
@@ -849,7 +931,6 @@ func grapple_fire(point: Vector3) -> void:
 func _winch_release(msg: String = "") -> void:
 	if winch_kind >= 0:
 		winch_kind = -1
-		grapple_cooldown = _grap_cd
 		Net.set_grapple(false, Vector3.ZERO, peer_id if is_bot else 0)
 		if msg != "" and world != null:
 			world.toast(msg)

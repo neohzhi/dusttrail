@@ -5,6 +5,7 @@ signal leave_requested
 ## Cars, beacon hunt, checkpoint races, winch cables, HUD and in-game garage.
 
 const Teardown := preload("res://scripts/teardown.gd")
+const LIST_ROWS := 3
 const SCATTER_TILE := 192.0
 const BotDriver := preload("res://scripts/bot_driver.gd")
 const DustCar := preload("res://scripts/car.gd")
@@ -1332,6 +1333,10 @@ func _scatter(rng: RandomNumberGenerator, meshes: Array, n: int, rmin: float, sm
 		var sc := rng.randf_range(smin, smax)
 		var basis := Basis(Vector3.UP, rng.randf() * TAU) * Basis.from_scale(Vector3(sc, sc * rng.randf_range(0.7, 1.2), sc))
 		var shade := rng.randf_range(0.85, 1.1)
+		# two shapes per tile instead of all of them: half the draw calls, and neighbouring tiles use the others
+		if meshes.size() > 2:
+			var tile := floori(p.x / SCATTER_TILE) + floori(p.z / SCATTER_TILE)
+			vi = posmod(tile * 2 + vi % 2, meshes.size())
 		(per[vi] as Array).append([Transform3D(basis, p + Vector3(0, lift * sc, 0)), Color(shade, shade, shade)])
 	# One batch per mesh and map tile, anchored at the tile's own middle: visibility ranges are measured from the
 	# node, so a single map-wide batch drew everything near the centre and hid the bushes beside you far from it.
@@ -2657,10 +2662,11 @@ func _build_hud() -> void:
 	_score_rtl.fit_content = true
 	_score_rtl.scroll_active = false
 	_score_rtl.autowrap_mode = TextServer.AUTOWRAP_OFF
-	_score_rtl.custom_minimum_size = Vector2(190, 0)
+	_score_rtl.custom_minimum_size = Vector2(150, 0)
 	_score_rtl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_score_rtl.add_theme_font_size_override("normal_font_size", 22)
-	_score_rtl.add_theme_font_size_override("bold_font_size", 22)
+	_score_rtl.add_theme_font_size_override("normal_font_size", 17)
+	_score_rtl.add_theme_font_size_override("bold_font_size", 17)
+	sb.self_modulate.a = 0.72                  # see-through: the road behind the list stays readable
 	sb.add_child(_score_rtl)
 	sb.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT, Control.PRESET_MODE_MINSIZE, 20)
 
@@ -2728,7 +2734,7 @@ func _build_hud() -> void:
 
 	# controls hint (bottom-left)
 	_help_label = Label.new()
-	_help_label.text = "TAB scoreboard    M map    C camera    F1 all controls    ESC menu"
+	_help_label.text = "TAB scoreboard    M map    C third / first person    F1 all controls    ESC menu"
 	_help_label.add_theme_font_size_override("font_size", 18)
 	_help_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.7))
 	_help_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
@@ -2974,7 +2980,6 @@ func _process(delta: float) -> void:
 		_boost_bar.key_text = Settings.binding_text("boost")
 		_grap_bar.value = _local_car.grapple_energy / _local_car.grap_max
 		_grap_bar.boosting = _local_car.winch_kind >= 0
-		_grap_bar.cooling = _local_car.grapple_cooldown
 		_local_car.locked = st == "countdown" or (st == "racing" and (rounds.retired or (Net.race.get("out", {}) as Dictionary).has(Net.my_id()))) or (Net.test_camhold and _ct_t < 99.0 and _ct_placed)
 		if _post != null and _post.visible:
 			(_post.material as ShaderMaterial).set_shader_parameter("speed", clampf(_local_car.speed_kmh / 110.0 + (0.22 if _local_car.boosting else 0.0), 0.0, 1.0))
@@ -3025,25 +3030,47 @@ func _process(delta: float) -> void:
 		sc += "[color=#8d99a8]CROWN CHASE   first to %d[/color]\n" % int(Net.CROWN_GOAL)
 	else:
 		sc += "[color=#8d99a8]PLAYERS[/color]\n"
-	var ids: Array = Net.players.keys()
-	ids.sort()
-	for id in ids:
-		var hex: String = Net.color_of(id).to_html(false)
-		var line := "[color=#%s]\u25cf[/color]  %s" % [hex, Net.bb(str(Net.players[id]))]
+	# never more than LIST_ROWS lines, however many are playing: the leaders and you. Hold TAB for everyone.
+	var points := {}
+	for id in Net.players:
 		if mode == "free":
-			line += "   [b]%d[/b]" % int(Net.scores.get(id, 0))
+			points[id] = int(Net.scores.get(id, 0))
 		elif mode == "crown":
-			var cr: Dictionary = Net.crown()
-			line += "   [b]%d[/b]" % int(float((cr["pts"] as Dictionary).get(id, 0.0)))
-			if int(cr["holder"]) == int(id):
+			points[id] = int(float((Net.crown()["pts"] as Dictionary).get(id, 0.0)))
+		else:
+			points[id] = int(Net.race["wins"].get(id, 0))
+	var ids: Array = Net.players.keys()
+	ids.sort_custom(func(x, y): return points[x] > points[y] or (points[x] == points[y] and x < y))
+	var shown: Array = ids.slice(0, LIST_ROWS)
+	var me := Net.my_id()
+	if me in ids and not me in shown:
+		shown[shown.size() - 1] = me
+	for id in shown:
+		var who := str(Net.players[id])
+		if who.length() > 12:
+			who = who.left(11) + "\u2026"
+		var line := "[color=#%s]\u25cf[/color]  %s" % [Net.color_of(id).to_html(false), Net.bb(who)]
+		if id == me:
+			line = "[b]%s[/b]" % line
+		if mode == "free" or mode == "crown":
+			line += "   [b]%d[/b]" % points[id]
+			if mode == "crown" and int(Net.crown()["holder"]) == int(id):
 				line += "  [color=#ffd14d]\u265b[/color]"
-		if int(Net.race["wins"].get(id, 0)) > 0:
-			line += "   [color=#f08a2d]wins %d[/color]" % int(Net.race["wins"][id])
+		elif points[id] > 0:
+			line += "   [color=#f08a2d]%d[/color]" % points[id]
 		sc += line + "\n"
+	if ids.size() > shown.size():
+		sc += "[color=#8d99a8]+%d more \u00b7 TAB[/color]" % (ids.size() - shown.size())
 	sc = sc.strip_edges()
 	if sc != _score_cache:
 		_score_cache = sc
 		_score_rtl.text = sc
+		var panel: Node = _score_rtl
+		while panel != null and panel is Control:
+			(panel as Control).reset_size()        # shrink again when players leave
+			if panel.get_parent() == null or not (panel.get_parent() is PanelContainer or panel.get_parent() is MarginContainer):
+				break
+			panel = panel.get_parent()
 
 	# race panel
 	var rt := ""

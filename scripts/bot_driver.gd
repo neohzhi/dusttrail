@@ -1,5 +1,5 @@
 extends RefCounted
-## AI racing driver. It plays by the player's rules (same physics, nitro meter, grapple energy and cooldown) and uses
+## AI racing driver. It plays by the player's rules (same physics, nitro meter, grapple energy) and uses
 ## all of them: brakes for what is coming, handbrake-drifts hairpins, winches down straights and slings out of corners.
 
 const DustCar := preload("res://scripts/car.gd")
@@ -109,7 +109,7 @@ static func drive(world: Node3D, car: DustCar, bs: Dictionary, delta: float, p: 
 			car._winch_release()
 	elif bool(cfg["winch"]) and float(bs["think"]) <= 0.0:
 		bs["think"] = float(cfg["think"])
-		if car.grapple_cooldown <= 0.0 and car.grapple_energy >= 40.0 and turn < 0.45 and spd < 33.0 and car.global_transform.basis.y.y > 0.8:
+		if car.grapple_energy >= 40.0 and turn < 0.45 and spd < 33.0 and car.global_transform.basis.y.y > 0.8:
 			# straights: long pull. Bends: hook the exit and swing round on it.
 			var reach := 75.0 if allow > spd + 6.0 else 46.0
 			var point := _anchor(world, car, p, gate_dist, reach)

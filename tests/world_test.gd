@@ -21,6 +21,7 @@ func _ready() -> void:
 		_check_marks(m)
 		_check_rush(m)
 		_check_scatter(m)
+		await _check_player_list(m)
 	print("WORLD DONE  failures=%d" % _fails)
 	main._back_to_menu("")
 	await get_tree().process_frame
@@ -101,6 +102,21 @@ func _check_scatter(m: int) -> void:
 				widest = maxf(widest, Vector2(at.x, at.z).length())
 	if count > 0:          # headless builds keep no instance data only if the map scatters nothing
 		_expect(widest < 272.0, "map %d: a scatter batch spans %.0f m from its anchor" % [m, widest])
+
+
+## The top-left list stays short however many are on the road.
+func _check_player_list(m: int) -> void:
+	var world: Node3D = main._world
+	var before: Dictionary = Net.players.duplicate()
+	for i in 12:
+		Net.players[900 + i] = "Very Long Driver Name %d" % i
+	for i in 3:
+		await get_tree().process_frame
+	var text: String = world._score_rtl.get_parsed_text()
+	_expect(text.split("\n").size() <= 5, "map %d: player list has %d lines" % [m, text.split("\n").size()])
+	_expect(text.contains("more"), "map %d: player list does not say how many are hidden" % m)
+	_expect(text.contains("Test"), "map %d: player list leaves out the local player" % m)
+	Net.players = before
 
 
 func _check_marks(m: int) -> void:

@@ -98,6 +98,54 @@ def wheel():
     return ob
 
 
+RIM = 0.168
+HAND_ANGLES = (("HandL", math.radians(30)), ("HandR", math.radians(150)))     # ten and two o'clock
+
+
+def hand(name, a):
+    """Gloved hand closed round the rim, in the steering wheel's own frame (hub at origin, +Y toward the driver)."""
+    P = Part(name)
+    for m in ("MAT_CGlove", "MAT_CStitch"):
+        P.mi(m)
+    inward = 1.0 if math.cos(a) < 0 else -1.0
+
+    def at(da, dr, y):
+        """Point beside the rim: da along it, dr outward from it, y toward the driver."""
+        return (math.cos(a + da) * (RIM + dr), y, math.sin(a + da) * (RIM + dr))
+    for i in range(4):                       # fingers: over the outside of the rim and behind it
+        da = (i - 1.5) * 0.115
+        P.tube([at(da, -0.004, 0.036), at(da, 0.030, 0.026), at(da, 0.038, -0.004), at(da, 0.020, -0.030), at(da, -0.006, -0.034)],
+               0.0105 - abs(i - 1.3) * 0.0006, "MAT_CGlove", 8)
+        P.tube([at(da, 0.031, 0.030), at(da, 0.041, 0.012)], 0.0116, "MAT_CStitch", 8)      # knuckle pads
+    for i in range(3):                       # palm
+        da = (i - 1.0) * 0.12
+        P.tube([at(da, 0.004, 0.038), at(da * 0.8, -0.030, 0.040), at(da * 0.45 - 0.16 * inward * 0.5, -0.052, 0.046)], 0.019, "MAT_CGlove", 8)
+    P.tube([at(0.20 * inward, -0.040, 0.038), at(0.25 * inward, -0.012, 0.034), at(0.30 * inward, 0.006, 0.020)], 0.0125, "MAT_CGlove", 8)   # thumb
+    w = wrist(a)
+    P.tube([at(-0.08 * inward, -0.040, 0.044), w], 0.027, "MAT_CGlove", 10)
+    ob = P.finish(bevel=0.0, smooth=60)
+    ob.name = name
+    return ob
+
+
+def wrist(a):
+    return (math.cos(a) * RIM * 0.90, 0.052, math.sin(a) * RIM * 0.90 - 0.060)
+
+
+def forearm():
+    """One sleeve, one unit long along +Z (elbow at 0, wrist at 1); the game stretches and aims it."""
+    P = Part("Forearm")
+    for m in ("MAT_CFabric", "MAT_CPaint", "MAT_CGlove"):
+        P.mi(m)
+    P.tube([(0, 0, 0.0), (0, 0, 0.45)], 0.050, "MAT_CFabric", 12)
+    P.tube([(0, 0, 0.45), (0, 0, 0.80)], 0.042, "MAT_CFabric", 12)
+    P.tube([(0, 0, 0.80), (0, 0, 0.88)], 0.039, "MAT_CPaint", 12)     # cuff band in the truck's colour
+    P.tube([(0, 0, 0.88), (0, 0, 1.0)], 0.030, "MAT_CGlove", 10)
+    ob = P.finish(bevel=0.0, smooth=50)
+    ob.name = "Forearm"
+    return ob
+
+
 def cockpit(d):
     L = layout(d)
     ys, roof, z0, z1 = L["ys"], L["roof_y"], L["zc0"], L["zc1"]
@@ -220,13 +268,15 @@ def cockpit(d):
         for s in (-1, 1):
             P.tube([(s * cwb * 0.955, ys + 0.20, z1 - 0.07), (s * cwt * 0.93, roof - 0.015, rake_z)], 0.024, "MAT_CPlastic", 8)
         P.tube([(-cwt * 0.93, roof - 0.015, rake_z), (cwt * 0.93, roof - 0.015, rake_z)], 0.020, "MAT_CPlastic", 8)
-        slab(P, (0, roof - 0.065, rake_z), (0.15, 0.048, 0.022), "MAT_CPlastic")
-        slab(P, (0, roof - 0.065, rake_z - 0.014), (0.132, 0.034, 0.004), "MAT_CMetal")
-        P.tube([(0.035, roof - 0.092, rake_z), (0.038, roof - 0.15, rake_z)], 0.0018, "MAT_CDial", 4)
+        P.tube([(0.035, roof - 0.112, rake_z), (0.038, roof - 0.15, rake_z)], 0.0018, "MAT_CDial", 4)
         P.lathe([(0.0, -0.018), (0.015, -0.004), (0.015, 0.006), (0.0, 0.019)], "MAT_CPaint", (0.038, roof - 0.168, rake_z), 'y', 8)
+    # rear-view mirror housing; the game lays a live picture of the road behind on its face
+    mz = z1 - 0.44 if open_cab else z1 - (z1 - z0) * 0.24
+    slab(P, (0, roof - 0.068, mz), (0.28, 0.092, 0.024), "MAT_CPlastic")
     body = P.finish(bevel=0.006, bev_seg=1, bev_angle=40, smooth=42)
     body.name = "Cockpit"
-    return [body, wheel(), needle("NeedleSpeed", cx + 0.19, ys + 0.343, gz, 0.078), needle("NeedleRev", cx - 0.19, ys + 0.343, gz, 0.078)]
+    hands = [hand(n, a) for n, a in HAND_ANGLES] + [forearm()]
+    return hands + [body, wheel(), needle("NeedleSpeed", cx + 0.19, ys + 0.343, gz, 0.078), needle("NeedleRev", cx - 0.19, ys + 0.343, gz, 0.078)]
 
 
 def build_all(only=None):
@@ -244,6 +294,7 @@ def build_all(only=None):
         "MAT_CGlow": dict(color=(0.20, 0.85, 1.0), rough=0.4, emit=(0.20, 0.80, 1.0), emit_k=2.0),
         "MAT_CRubber": dict(color=(0.012, 0.012, 0.013), rough=0.92),
         "MAT_CRed": dict(color=(0.55, 0.025, 0.02), rough=0.35),
+        "MAT_CGlove": dict(color=(0.035, 0.032, 0.034), rough=0.66),
     })
     for i, d in enumerate(TRUCKS):
         if only is not None and i not in only:

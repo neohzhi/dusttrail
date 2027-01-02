@@ -434,6 +434,9 @@ static func build(d: Dictionary, color: Color, look: Array = []) -> Node3D:
 		Assets._walk(cab_int, parts)
 		for part in parts:
 			(part as GeometryInstance3D).visibility_range_end = 70.0      # nobody can see dashboard knobs from afar
+		# the driver's hands exist only for the view from the seat (car.gd shows them there)
+		for limb in cab_int.find_children("Hand*", "Node3D", true, false) + cab_int.find_children("Forearm*", "Node3D", true, false):
+			(limb as Node3D).visible = false
 		root.add_child(cab_int)
 	src.free()
 	var body: Vector3 = d["body"]

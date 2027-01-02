@@ -52,8 +52,29 @@ static func _make_tex() -> ImageTexture:
 	return _tex
 
 
+## Cross-section of a pressed-in trail: sloping walls at both edges, shallow chevron ridges on the floor.
+static func _make_normal() -> ImageTexture:
+	var img := Image.create(32, 64, false, Image.FORMAT_RGBA8)
+	for y in 64:
+		for x in 32:
+			var u := (x + 0.5) / 32.0
+			var wall := 0.0
+			if u < 0.28:
+				wall = sin(u / 0.28 * PI)
+			elif u > 0.72:
+				wall = -sin((1.0 - u) / 0.28 * PI)
+			var lug := 0.0
+			if wall == 0.0:
+				lug = 0.22 if ((y + int(absf(x - 15.5) * 0.7)) % 12) < 5 else -0.12
+			var n := Vector3(wall * 0.7, lug, 1.0).normalized()
+			img.set_pixel(x, y, Color(n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5, 1.0))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
 func setup(def: Dictionary) -> void:
 	top_level = true
+	global_transform = Transform3D.IDENTITY     # stamps are written in world coordinates
 	_wx = float(def["wx"])
 	_wz = float(def["wz"])
 	_ww = float(def["ww"])
@@ -63,6 +84,9 @@ func setup(def: Dictionary) -> void:
 	var mat := StandardMaterial3D.new()
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.vertex_color_use_as_albedo = true
+	mat.normal_enabled = true
+	mat.normal_texture = _make_normal()
+	mat.normal_scale = 1.4
 	mat.albedo_texture = _make_tex()
 	mat.roughness = 1.0
 	mat.metallic_specular = 0.0
@@ -85,9 +109,7 @@ func setup(def: Dictionary) -> void:
 	mmi.multimesh = _mm
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mmi.custom_aabb = AABB(Vector3(-600, -150, -600), Vector3(1200, 400, 1200))
-	mmi.visibility_range_end = 70.0
-	mmi.visibility_range_end_margin = 10.0
-	mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+	# no visibility range: it is measured from this node (the map origin), so it hid every trail 70 m from there
 	add_child(mmi)
 
 

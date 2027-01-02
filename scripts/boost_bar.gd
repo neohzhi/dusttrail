@@ -8,7 +8,6 @@ var boosting := false
 var key_text := "SHIFT"
 var label := "NITRO"
 var tint := UiTheme.ICE
-var cooling := 0.0        # seconds of cooldown left (shown as a dim fill + number)
 var _glow := 0.0
 
 
@@ -33,12 +32,12 @@ func _draw() -> void:
 	draw_style_box(UiTheme.box(Color(0.03, 0.045, 0.07, 0.80), 9, 0, 0, 1, UiTheme.EDGE), Rect2(0, 0, 330, 34))
 	draw_colored_polygon(_poly(12, 21, 306, 7), Color(1, 1, 1, 0.1))
 	var col := tint.lerp(Color.WHITE, _glow * 0.5)
-	if (v < 0.2 and not boosting) or cooling > 0.0:
-		col = Color(0.95, 0.3, 0.25) if cooling <= 0.0 else Color(0.6, 0.62, 0.7)
+	if v < 0.2 and not boosting:
+		col = Color(0.95, 0.3, 0.25)
 	if v > 0.002:
 		draw_colored_polygon(_poly(12, 21, 306.0 * v, 7), col)
 	if _glow > 0.01:
 		draw_colored_polygon(_poly(10, 18, 306.0 * v + 4.0, 13), Color(0.4, 0.9, 1.0, 0.25 * _glow))
-	draw_string(fu, Vector2(12, 17), label if cooling <= 0.0 else "%s  %.1fs" % [label, cooling], HORIZONTAL_ALIGNMENT_LEFT, 160, 15, tint)
+	draw_string(fu, Vector2(12, 17), label, HORIZONTAL_ALIGNMENT_LEFT, 160, 15, tint)
 	if v > 0.0:
 		draw_string(fu, Vector2(218, 17), "[%s]" % key_text, HORIZONTAL_ALIGNMENT_RIGHT, 100, 15, UiTheme.MUTED)

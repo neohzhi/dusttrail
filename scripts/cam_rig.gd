@@ -1,17 +1,13 @@
 extends Camera3D
-## Player camera: mouse / right-stick free look, look-behind, and several views.
-## Chase views never clip into hills (ray test + ground clamp).
+## Player camera: third person (default) and the driver's own eyes, C to switch. Holding look-back (B or right mouse)
+## turns either one around. Mouse / right stick look freely; third person never clips into hills.
 
 signal mode_changed(mode_name: String)
 
 const SENS := 0.0028
 const MODES := [
-	{"name": "Chase - far", "type": 0, "dist": 10.0, "h": 1.7, "pitch": 0.30, "look": 3.5, "fov": 68.0},
-	{"name": "Chase - close", "type": 0, "dist": 6.6, "h": 1.5, "pitch": 0.22, "look": 3.0, "fov": 72.0},
-	{"name": "Hood", "type": 1, "fov": 78.0},
-	{"name": "Cockpit", "type": 1, "fov": 84.0},
-	{"name": "Overhead", "type": 0, "dist": 26.0, "h": 1.0, "pitch": 1.15, "look": 0.0, "fov": 58.0},
-	{"name": "Wheel cam", "type": 2, "dist": 4.6, "h": 0.0, "pitch": 0.18, "look": 0.0, "fov": 62.0},
+	{"name": "Third person", "type": 0, "dist": 10.0, "h": 1.7, "pitch": 0.30, "look": 3.5, "fov": 68.0},
+	{"name": "Driver view", "type": 1, "fov": 82.0},
 ]
 
 var car: RigidBody3D
@@ -42,7 +38,7 @@ func setup(c: RigidBody3D, w: Node) -> void:
 	_cur_yaw = _car_yaw()
 	_fov_cur = float(MODES[mode]["fov"])
 	if Net.test_cam >= 0:
-		mode = Net.test_cam
+		mode = posmod(Net.test_cam, MODES.size())
 	_apply_mode_extras()
 	make_current()
 
@@ -63,7 +59,7 @@ func set_mode(i: int) -> void:
 
 func _apply_mode_extras() -> void:
 	if car != null and car.has_method("set_cockpit_view"):
-		car.set_cockpit_view(MODES[mode]["name"] == "Cockpit")
+		car.set_cockpit_view(int(MODES[mode]["type"]) == 1)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -157,21 +153,15 @@ func _update_cam(delta: float) -> void:
 	fov = _fov_cur
 
 	if t == 1:
-		_first_person(m, back)
+		_first_person(look_back)
 		_want_dir = Vector3.ZERO
 		return
 
 	var yaw: float
 	var pitch: float = clampf(float(m["pitch"]) + pitch_off, -0.2, 1.45)
 	var dist: float = float(m["dist"]) * scale
-	if t == 2:
-		yaw = target_yaw - PI * 0.5 + yaw_off + back
-		var wx: float = float(car.def["wx"])
-		var wz: float = float(car.def["wz"])
-		_pivot = car.to_global(Vector3(wx, float(car.def["wr"]) * 0.8, wz))
-	else:
-		yaw = _cur_yaw + yaw_off + back
-		_pivot = car.global_position + Vector3(0, float(m["h"]) * (0.8 + scale * 0.2) + (scale - 1.0) * 0.8, 0)
+	yaw = _cur_yaw + yaw_off + back
+	_pivot = car.global_position + Vector3(0, float(m["h"]) * (0.8 + scale * 0.2) + (scale - 1.0) * 0.8, 0)
 	var dir := Vector3(sin(yaw), 0.0, cos(yaw))        # direction the camera faces
 	_want_dir = -dir * cos(pitch) + Vector3.UP * sin(pitch)
 	_full = dist
@@ -200,15 +190,19 @@ func _update_cam(delta: float) -> void:
 		rotate_object_local(Vector3.BACK, _roll)
 
 
-func _first_person(m: Dictionary, back: float) -> void:
+func _first_person(look_back: bool) -> void:
 	var L: Dictionary = car.layout()
 	var local: Vector3
-	if m["name"] == "Cockpit":
-		# driver's eyes: right-hand seat, just under the headliner
-		local = Vector3(-0.36, minf(float(L["ys"]) + 0.60, float(L["roof_y"]) - 0.11), float(L["zc1"]) - 1.02)
+	var pitch := pitch_off
+	var yaw := yaw_off
+	if look_back:
+		# rear camera on the tail: a clean view of who is behind, with no seats or cargo in the way
+		local = Vector3(0.0, float(L["roof_y"]) - 0.05, -float((car.def["body"] as Vector3).z) * 0.5 - 0.45)
+		pitch += 0.12
+		yaw += PI
 	else:
-		# bonnet cam: just above the windscreen base so the whole bonnet sweeps out ahead of you
-		local = Vector3(0.0, float(L["ys"]) + 0.52, float(L["zc1"]) + 0.12)
-	var pos := car.to_global(local)
-	var vb := car.global_transform.basis * Basis(Vector3.UP, yaw_off + back) * Basis(Vector3.RIGHT, pitch_off)
-	global_transform = Transform3D(vb * Basis(Vector3.UP, PI), pos)
+		# driver's eyes: right-hand seat, just under the headliner, chin slightly down toward the road
+		local = Vector3(-0.36, minf(float(L["ys"]) + 0.62, float(L["roof_y"]) - 0.11), float(L["zc1"]) - 1.02)
+		pitch += 0.07
+	var vb := car.global_transform.basis * Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch)
+	global_transform = Transform3D(vb * Basis(Vector3.UP, PI), car.to_global(local))

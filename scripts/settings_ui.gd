@@ -6,7 +6,7 @@ const ACTIONS := [
 	["throttle", "Accelerate"], ["brake", "Brake / Reverse"], ["steer_left", "Steer left"], ["steer_right", "Steer right"],
 	["handbrake", "Handbrake"], ["boost", "Boost"], ["gear_low", "Low range"], ["gear_high", "High range"], ["reset_car", "Flip upright"],
 	["recover", "Back to checkpoint"], ["grapple", "Grapple hook (click: fire / release)"],
-	["look_back", "Look behind (hold)"], ["cam_next", "Change camera"], ["cam_reset", "Recenter camera"],
+	["look_back", "Look behind (hold B or right mouse)"], ["cam_next", "Third person / driver view"], ["cam_reset", "Recenter camera"],
 	["horn", "Horn"], ["headlights", "Headlights"], ["scoreboard", "Scoreboard (hold)"], ["map", "Full map"],
 	["garage", "Garage"], ["start_race", "Start race (host)"],
 ]
